@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { askAi, downloadAs, loginAs, openFile, textFile } from './helpers';
-import { FORM_SAMPLE, makeHwp, makeHwpForm, readHwpCells } from './hwp-fixtures';
+import { FORM_SAMPLE, makeHwp, makeHwpForm, makeHwpLongForm, readHwpCells } from './hwp-fixtures';
 
 // 양식 탭(docs/WORKFLOW.md W1): 채울 곳·작성요령·규격 분석. 시험 문서는 코어로 직접 만든 것이며(e2e/hwp-fixtures.ts 의 makeHwpForm),
 // 이용 조건을 모르는 실제 양식 파일(.cache/forms)은 쓰지 않는다.
@@ -72,6 +72,31 @@ test.describe('양식 탭(한글)', () => {
     await expect(rule).toContainText('지금 1쪽');
     await expect(page.getByTestId('form-caveat')).toBeVisible();
     await page.screenshot({ path: shot('02-after-analyze.png') });
+  });
+
+  test('채울 곳이 많으면 첫 큰 제목만 펼쳐져 있고, 접힌 제목은 눌러서 편다. 새 갈래와 같은 이름도 보인다', async ({ page }) => {
+    await openFile(page, makeHwpLongForm());
+    await openFormTab(page);
+    await analyze(page);
+    // 첫 제목: 35행 × 빈 칸 2 = 70곳, 둘째 제목: 서술형 1곳, 셋째 제목: 형식 줄 1곳 + 고르는 줄 1곳
+    await expect(page.getByTestId('form-count-fields')).toHaveText('73');
+    await expect(page.getByTestId('form-kinds')).toHaveText('빈 칸 70 · 형식 칸 1 · 고르는 칸 1 · 서술형 1');
+    const toggles = page.getByTestId('form-section-toggle');
+    await expect(toggles).toHaveCount(3);
+    await expect(toggles.nth(0)).toHaveAttribute('aria-expanded', 'true');
+    await expect(toggles.nth(1)).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('form-field')).toHaveCount(70);
+    await expect(page.getByTestId('form-field').filter({ hasText: '항목1' }).first()).toContainText('1번째 / 2곳');
+    await toggles.nth(1).focus();
+    await page.keyboard.press('Enter');
+    await expect(toggles.nth(1)).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByTestId('form-field')).toHaveCount(71);
+    await toggles.nth(2).click();
+    await expect(page.getByTestId('form-field')).toHaveCount(73);
+    for (const kind of ['narrative', 'format', 'check']) await expect(page.locator(`[data-testid=form-field][data-kind=${kind}]`)).toHaveCount(1);
+    await toggles.nth(0).click();
+    await expect(page.getByTestId('form-field')).toHaveCount(3);
+    await page.screenshot({ path: shot('07-long-form.png') });
   });
 
   test('분석만 했을 때는 "문서가 바뀌었어요" 안내가 뜨지 않는다(몇 초 기다려도)', async ({ page }) => {

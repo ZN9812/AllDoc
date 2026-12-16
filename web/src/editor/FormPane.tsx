@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import type { FormField, FormRule } from '@alldoc/shared';
-import { FORM_KIND_NAME, clip, fieldPlace, fieldTitle, formCounts, groupFields, isEmptyAnalysis, limitLabel, pagesNote } from './formView';
+import { FORM_KIND_NAME, clip, fieldPlace, fieldTitle, formCounts, groupFields, initialOpenSections, isEmptyAnalysis, kindSummary, limitLabel, pagesNote, sameNote, sectionFieldCount, type FieldSection } from './formView';
 import { useEditor } from './store';
 
 /** 양식 탭(docs/WORKFLOW.md W1): 채울 곳·작성요령·규격을 찾아 보여 준다. 문서를 바꾸지 않고 AI 도 부르지 않는다. */
@@ -43,7 +44,7 @@ export default function FormPane() {
   }
 
   const counts = formCounts(analysis);
-  const sections = groupFields(analysis.fields);
+  const kinds = kindSummary(analysis.fields);
 
   return (
     <div className="pane" id="pane-form" role="tabpanel" aria-labelledby="tab-form" data-testid="form-pane">
@@ -74,6 +75,11 @@ export default function FormPane() {
           <span>지금 쪽수</span>
         </li>
       </ul>
+      {kinds !== '' && (
+        <p className="fm-kinds" data-testid="form-kinds">
+          {kinds}
+        </p>
+      )}
 
       {!stale && (
         <div>
@@ -99,40 +105,7 @@ export default function FormPane() {
         </p>
       )}
 
-      {sections.length > 0 && (
-        <section className="fm-group" aria-label="채울 곳" data-testid="form-fields">
-          <h3>채울 곳</h3>
-          {sections.map((sec) => (
-            <div key={sec.section || '_none'} className="fm-sec" data-testid="form-section">
-              <h4>{sec.title}</h4>
-              <ul className="fm-list">
-                {sec.entries.map((e) =>
-                  e.type === 'field' ? (
-                    <li key={e.field.id}>
-                      <FieldButton field={e.field} disabled={locked} onPick={reveal} />
-                    </li>
-                  ) : (
-                    <li key={e.key}>
-                      <details className="fm-row" data-testid="form-row-group">
-                        <summary>
-                          {e.title} <small>{e.fields.length}칸</small>
-                        </summary>
-                        <ul className="fm-list">
-                          {e.fields.map((f) => (
-                            <li key={f.id}>
-                              <FieldButton field={f} disabled={locked} onPick={reveal} />
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    </li>
-                  ),
-                )}
-              </ul>
-            </div>
-          ))}
-        </section>
-      )}
+      {analysis.fields.length > 0 && <FieldSections fields={analysis.fields} locked={locked} reveal={reveal} />}
 
       {analysis.guides.length > 0 && (
         <section className="fm-group" aria-label="작성요령" data-testid="form-guides">
@@ -167,13 +140,99 @@ export default function FormPane() {
   );
 }
 
+/** 채울 곳을 큰 제목별로 접고 펼친다. 접힌 제목 아래는 그리지 않는다(양식 하나에 2,000곳이 넘을 수 있다). 새 분석 결과가 오면 처음 상태로 돌아간다. */
+function FieldSections({ fields, locked, reveal }: { fields: FormField[]; locked: boolean; reveal: (paragraphs: number[]) => void }) {
+  const [state, setState] = useState(() => {
+    const sections = groupFields(fields);
+    return { src: fields, sections, open: initialOpenSections(sections) };
+  });
+  let cur = state;
+  if (state.src !== fields) {
+    const sections = groupFields(fields);
+    cur = { src: fields, sections, open: initialOpenSections(sections) };
+    setState(cur);
+  }
+  const toggle = (name: string) =>
+    setState((prev) => {
+      const open = new Set(prev.open);
+      if (!open.delete(name)) open.add(name);
+      return { ...prev, open };
+    });
+
+  return (
+    <section className="fm-group" aria-label="채울 곳" data-testid="form-fields">
+      <h3>채울 곳</h3>
+      {cur.sections.map((sec, i) => (
+        <SectionBlock key={sec.section || '_none'} sec={sec} index={i} open={cur.open.has(sec.section)} onToggle={() => toggle(sec.section)} locked={locked} reveal={reveal} />
+      ))}
+    </section>
+  );
+}
+
+function SectionBlock({ sec, index, open, onToggle, locked, reveal }: { sec: FieldSection; index: number; open: boolean; onToggle: () => void; locked: boolean; reveal: (paragraphs: number[]) => void }) {
+  const listId = `fm-sec-${index}`;
+  return (
+    <div className="fm-sec" data-testid="form-section">
+      <h4>
+        <button type="button" className="fm-sec-btn" aria-expanded={open} aria-controls={listId} onClick={onToggle} data-testid="form-section-toggle">
+          <span className="fm-caret" aria-hidden="true">
+            {open ? '▾' : '▸'}
+          </span>
+          <span className="fm-sec-name">{sec.title}</span>
+          <small>{sectionFieldCount(sec)}칸</small>
+        </button>
+      </h4>
+      <div id={listId} hidden={!open}>
+        {open && (
+          <ul className="fm-list">
+            {sec.entries.map((e) =>
+              e.type === 'field' ? (
+                <li key={e.field.id}>
+                  <FieldButton field={e.field} disabled={locked} onPick={reveal} />
+                </li>
+              ) : (
+                <li key={e.key}>
+                  <RowGroup title={e.title} fields={e.fields} locked={locked} reveal={reveal} />
+                </li>
+              ),
+            )}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 같은 표의 같은 행 묶음. 닫혀 있는 동안은 안쪽 단추를 그리지 않는다. */
+function RowGroup({ title, fields, locked, reveal }: { title: string; fields: FormField[]; locked: boolean; reveal: (paragraphs: number[]) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="fm-row" data-testid="form-row-group" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        {title} <small>{fields.length}칸</small>
+      </summary>
+      {open && (
+        <ul className="fm-list">
+          {fields.map((f) => (
+            <li key={f.id}>
+              <FieldButton field={f} disabled={locked} onPick={reveal} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+}
+
 function FieldButton({ field, disabled, onPick }: { field: FormField; disabled: boolean; onPick: (paragraphs: number[]) => void }) {
   const named = field.label.trim() !== '';
+  const same = sameNote(field);
   return (
     <button type="button" className="fm-item" disabled={disabled} onClick={() => onPick(field.paragraphs)} data-testid="form-field" data-kind={field.kind}>
       <span className="fm-top">
         <b className={named ? undefined : 'fm-unnamed'}>{fieldTitle(field)}</b>
         <em className="fm-kind">{FORM_KIND_NAME[field.kind]}</em>
+        {same && <em className="fm-kind fm-same">{same}</em>}
       </span>
       {field.current.trim() !== '' && <span className="fm-cur">{clip(field.current)}</span>}
       <small>{fieldPlace(field)}</small>

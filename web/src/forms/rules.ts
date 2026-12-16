@@ -9,6 +9,9 @@ const MAX_WORDS = /^(이내|이하|까지|미만|을 넘지|를 넘지|넘지)/u
 const MIN_WORDS = /^(이상|초과|부터)/u;
 const ABOUT_WORDS = /^(내외|안팎|정도|가량|수준|전후)/u;
 
+/** 방향 말 뒤에 붙어 조건을 만드는 말("이상인 경우", "이하일 때", "초과이면") */
+const CONDITION = /^\s*(?:인|일)?\s*(?:경우|때|이면|이라면|라면|면\b)/u;
+
 /** 숫자 바로 앞에 오는 방향 말(최대 10쪽, 약 20백만원) */
 const BEFORE_MAX = /(최대|최고|상한)\s*$/u;
 const BEFORE_MIN = /(최소|최저|하한)\s*$/u;
@@ -34,6 +37,10 @@ function findLimit(text: string, unitPattern: string, unit: Unit, scale: (n: num
     const value = scale(n, m[2] as string);
     const after = text.slice((m.index ?? 0) + m[0].length);
     const before = text.slice(0, m.index ?? 0);
+    // 대괄호 안의 숫자("[500만원 이하 사업]")는 갈래 이름이고, "… 이상인 경우"처럼 조건을 말하는 숫자는 기준이 아니다.
+    if (/\[[^\]]*$/u.test(before)) continue;
+    const direction = (MAX_WORDS.exec(after) ?? MIN_WORDS.exec(after) ?? ABOUT_WORDS.exec(after))?.[0] ?? '';
+    if (direction !== '' && CONDITION.test(after.slice(direction.length))) continue;
     if (MAX_WORDS.test(after) || BEFORE_MAX.test(before)) return { max: value, unit };
     if (MIN_WORDS.test(after) || BEFORE_MIN.test(before)) return { min: value, unit };
     if (ABOUT_WORDS.test(after) || BEFORE_ABOUT.test(before)) return { about: value, unit };

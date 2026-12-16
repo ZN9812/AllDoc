@@ -6,19 +6,24 @@ import type { AreaPlace, CellPlace } from './style';
 /**
  * 채울 곳의 갈래.
  * empty 빈 칸 · example 예시 글이 들어 있어 바꿔 써야 하는 칸 · bullet 글머리(◦, -)만 있는 줄 · image 그림을 넣을 자리
+ * format 적는 형식만 있는 칸·줄("YYYY. MM. DD", "   %", "기관명:    (역할:   )"). 형식을 지키며 값을 넣는다
+ * check 고르는 칸·줄("기초[  ] 응용[  ]"). 고른 것에 표시한다
+ * narrative 제목이나 안내 상자 아래의 빈 줄(문장으로 풀어 쓰는 자리)
  */
-export const FORM_FIELD_KINDS = ['empty', 'example', 'bullet', 'image'] as const;
+export const FORM_FIELD_KINDS = ['empty', 'example', 'bullet', 'image', 'format', 'check', 'narrative'] as const;
 export type FormFieldKind = (typeof FORM_FIELD_KINDS)[number];
 
 export interface FormField {
   /** 이 분석 안에서만 쓰는 이름(문서 순서: f1, f2, …) */
   id: string;
   kind: FormFieldKind;
-  /** 항목 이름. 표에서는 행 이름과 열 이름을 " · " 로 잇는다. 찾지 못하면 빈 글(지어내지 않는다). */
+  /** 항목 이름. 표에서는 행 이름들과 열 이름들을 바깥 단계부터 " · " 로 잇는다. 서술형 자리는 바로 위 제목이다. 찾지 못하면 빈 글(지어내지 않는다). */
   label: string;
+  /** 같은 표(표가 아니면 같은 큰 제목) 안에 이름이 같은 채울 곳이 또 있으면, 그중 몇 번째인가(1부터)와 모두 몇 곳인가. 이름이 하나뿐이거나 비어 있으면 없다. */
+  same?: { index: number; count: number };
   /** 이 칸이 속한 큰 제목(예: "1. 문제 인식"). 찾지 못하면 없다. */
   section?: string;
-  /** 지금 든 글(예시 글이나 글머리). 빈 칸이면 빈 글 */
+  /** 지금 든 글(예시 글·글머리·형식·고르는 글). 빈 칸이면 빈 글 */
   current: string;
   /** 이 칸에 든 문단 칸 번호(문서 순서). 하나 이상 */
   paragraphs: number[];

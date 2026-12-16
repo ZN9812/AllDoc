@@ -540,3 +540,29 @@ export function makeHwpForm(name = 'form-sample.hwp'): Upload {
   });
   return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
 }
+
+/** 채울 곳이 많은 양식: "이름 | 빈 칸 | 빈 칸" 35행(첫 큰 제목)과 서술형 자리(둘째), 형식 줄·고르는 줄(셋째) */
+export function makeHwpLongForm(name = 'long-form.hwp'): Upload {
+  const Doc = core();
+  const d = Doc.createEmpty();
+  d.createBlankDocument();
+  d.insertText(0, 0, 0, '1. 일반 현황');
+  d.splitParagraph(0, 0, d.getParagraphLength(0, 0));
+  const rows = 35;
+  const t = JSON.parse(d.createTable(0, 1, 0, rows, 3)) as { paraIdx: number; controlIdx: number };
+  for (let cell = 0; cell < rows * 3; cell++) {
+    const w = (JSON.parse(d.getCellProperties(0, t.paraIdx, t.controlIdx, cell)) as { width: number }).width;
+    d.setCellProperties(0, t.paraIdx, t.controlIdx, cell, JSON.stringify({ width: w, height: 1700 }));
+    if (cell % 3 === 0) d.insertTextInCell(0, t.paraIdx, t.controlIdx, cell, 0, 0, `항목${cell / 3 + 1}`);
+  }
+  let q = t.paraIdx + 1;
+  const after = ['2. 사업 내용', '', '3. 확인', '작성일 : YYYY. MM. DD', '동의 여부: □ 예 □ 아니오'];
+  after.forEach((line, i) => {
+    if (line) d.insertText(0, q, 0, line);
+    if (i < after.length - 1) {
+      d.splitParagraph(0, q, d.getParagraphLength(0, q));
+      q++;
+    }
+  });
+  return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
+}

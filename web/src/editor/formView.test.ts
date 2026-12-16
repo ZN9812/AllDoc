@@ -1,6 +1,6 @@
 import type { FormAnalysis, FormField, FormRule } from '@alldoc/shared';
 import { describe, expect, it } from 'vitest';
-import { clip, fieldPlace, fieldTitle, formCounts, formatWon, groupFields, isEmptyAnalysis, limitLabel, pagesNote, UNNAMED_FIELD, NO_SECTION } from './formView';
+import { clip, fieldPlace, fieldTitle, formCounts, formatWon, groupFields, initialOpenSections, isEmptyAnalysis, kindCounts, kindSummary, OPEN_ALL_LIMIT, sameNote, sectionFieldCount, limitLabel, pagesNote, UNNAMED_FIELD, NO_SECTION } from './formView';
 
 const field = (id: string, extra: Partial<FormField> = {}): FormField => ({ id, kind: 'empty', label: id, current: '', paragraphs: [1], guides: [], ...extra });
 
@@ -86,5 +86,48 @@ describe('문구', () => {
     expect(formCounts(a)).toEqual({ fields: 1, guides: 0, rules: 0, pages: 3 });
     expect(isEmptyAnalysis(a)).toBe(false);
     expect(isEmptyAnalysis({ fields: [], guides: [], rules: [] })).toBe(true);
+  });
+});
+
+describe('이름이 같은 칸 표시', () => {
+  it('몇 번째인지 짧게 쓰고, 없으면 쓰지 않는다', () => {
+    expect(sameNote({ same: { index: 2, count: 3 } })).toBe('2번째 / 3곳');
+    expect(sameNote({})).toBeUndefined();
+  });
+});
+
+describe('갈래별 개수', () => {
+  it('있는 갈래만 정해진 순서로 센다', () => {
+    const fs = [field('a', { kind: 'narrative' }), field('b'), field('c'), field('d', { kind: 'format' }), field('e', { kind: 'narrative' })];
+    expect(kindCounts(fs).map((k) => [k.kind, k.count])).toEqual([['empty', 2], ['format', 1], ['narrative', 2]]);
+    expect(kindSummary(fs)).toBe('빈 칸 2 · 형식 칸 1 · 서술형 2');
+  });
+
+  it('채울 곳이 없으면 빈 글', () => {
+    expect(kindSummary([])).toBe('');
+  });
+});
+
+describe('큰 제목 접기', () => {
+  const many = (sectionCount: number, perSection: number) =>
+    groupFields(Array.from({ length: sectionCount * perSection }, (_, i) => field(`f${i}`, { section: `제목${Math.floor(i / perSection)}` })));
+
+  it('채울 곳이 한도 이하이면 모두 펼친다', () => {
+    const secs = many(3, OPEN_ALL_LIMIT / 3);
+    expect([...initialOpenSections(secs)]).toEqual(['제목0', '제목1', '제목2']);
+  });
+
+  it('한도를 넘으면 첫 제목만 펼친다', () => {
+    const secs = many(3, OPEN_ALL_LIMIT / 3 + 1);
+    expect([...initialOpenSections(secs)]).toEqual(['제목0']);
+  });
+
+  it('행 묶음 안의 칸도 센다', () => {
+    const secs = groupFields([field('a', { section: 'X', row: { table: 1, row: 1 } }), field('b', { section: 'X', row: { table: 1, row: 1 } }), field('c', { section: 'X' })]);
+    expect(sectionFieldCount(secs[0]!)).toBe(3);
+  });
+
+  it('채울 곳이 없으면 펼칠 것도 없다', () => {
+    expect(initialOpenSections([]).size).toBe(0);
   });
 });

@@ -105,6 +105,9 @@ export const IMAGE_WORDS = /(사진|이미지|그림|설계도|도면|로고)/u;
 /** 넣으라는 말 */
 export const INSERT_WORDS = /(삽입|첨부|넣)/u;
 
+/** 문장으로 끝나는 글("… 인정한다.", "… 작성함", "… 넣으세요"). "개요", "필요" 같은 낱말의 "요"는 문장 끝이 아니다. */
+const SENTENCE_END = /(?:다|음|함|것)\.?$|요\.$|(?:세|어|아|에|해|여|죠)요$/u;
+
 /**
  * 큰 제목인가: "1. 문제 인식", "□ 일반현황", "Ⅱ. 사업 내용", "제1장 …" 처럼 번호·기호로 시작하는 짧은 글.
  * "가." 같은 작은 번호와 ※ 로 시작하는 작성요령은 제목으로 보지 않는다.
@@ -112,6 +115,107 @@ export const INSERT_WORDS = /(삽입|첨부|넣)/u;
 export function isHeadingText(text: string): boolean {
   const t = squash(text);
   // 길거나 문장으로 끝나는 글("4. 하도급실적은 … 인정한다.")은 번호가 붙은 본문 문장이지 제목이 아니다.
-  if (t.length < 2 || t.length > 50 || /(다|음|함|것|요)\.?$/u.test(t)) return false;
+  if (t.length < 2 || t.length > 50 || SENTENCE_END.test(t)) return false;
   return /^(□|■|[0-9]{1,2}\s*\.(?!\d)\s*\S|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\s*[.)]?\s*\S|[IVX]{1,4}\.\s*\S|제\s*\d+\s*[장절편부]\s*\S)/u.test(t);
+}
+
+/** 회색 글씨인가(검정·흰색에 가깝지 않은 무채색). 양식은 "(기간, 대상을 기재)" 같은 자리 안내나 표시 예(○, ●)를 회색으로 적는다. */
+export function isGray(color: string): boolean {
+  const c = hsv(color);
+  return c !== null && c.s < 0.15 && c.v >= 0.35 && c.v <= 0.9;
+}
+
+/** 회색으로 적어 두는 자리 안내의 모양: 괄호로 감싼 글, "… 기재/작성/입력"으로 끝나는 글, 표시 기호 하나 */
+export function isGrayPlaceholder(text: string): boolean {
+  const t = squash(text);
+  if (t === '') return false;
+  if (/^[(（].*[)）]$/u.test(t)) return true;
+  if (/(기재|작성|입력|기입)\s*[)）]?\.?$/u.test(t)) return true;
+  return /^[○●◎◯✓✔√∨vV]$/u.test(t);
+}
+
+/** 날짜 모양 틀(YYYY, MM, DD, yy, mm, dd) */
+const DATE_MASK = /(?<![A-Za-z])(?:YYYY|YY|yyyy|yy|MM|mm|DD|dd)(?![A-Za-z])/gu;
+/** 값 자리 뒤에 붙는 단위 */
+const UNIT = '(?:천원|만원|백만원|억원|원|%|명|개월|개|건|회|년|월|일|시간|점)';
+/** 띄어 둔 자리 뒤의 단위("     %", " 총    천원", "(  년  개월)"). 앞이 숫자면 값이 이미 든 것이다. */
+const UNIT_GAP = new RegExp(`(?<![\\d.,\\s])\\s{2,}${UNIT}(?=$|[\\s,，)）.])`, 'u');
+/** 빈 괄호 자리("(   )", "(우:      )", "(역할:    )", "(  년  개월)"): 괄호 안에 숫자가 없고 공백이 둘 이상 이어진다. */
+const SLOT_PAREN = /[(（][^()（）\d]{0,12}?\s{2,}[^()（）\d]{0,12}?[)）]|[(（]\s+[)）]/u;
+/** 쌍점 뒤를 띄워 둔 자리("기관명:    (역할", "…기관명:      "). 쌍점 뒤 공백이 둘 이상이고 그 뒤가 끝이거나 괄호·쉼표다. */
+const COLON_GAP = /[:：]\s{2,}(?=$|[(（)）,，])/u;
+/** 단위·기호만 있는 칸("%", "원", "@", "(우)"): 값을 그 앞에 적는다. 표 칸에서만 본다. */
+const UNIT_ONLY = /^(?:%|원|천원|만원|백만원|억원|@|[(（]\s*(?:우|〒)\s*[:：]?\s*[)）])$/u;
+
+/** 글자 사이를 벌려 쓴 낱말("회     사     명", "입   찰   일   자")을 붙인다. 날짜 단위만으로 된 "년   월   일"은 빈칸이므로 그대로 둔다. */
+const SPREAD_WORD = /(?<![\p{L}\d])\p{L}(?:[ \t\u00a0]+\p{L}(?![\p{L}\d]))+/gu;
+const unspread = (text: string): string =>
+  text.replace(SPREAD_WORD, (m) => {
+    const w = m.replace(/[ \t\u00a0]+/gu, '');
+    return /^[년월일시분초주개]+$/u.test(w) ? m : w;
+  });
+
+/** 적는 형식만 있는 글인가(날짜 틀, 띄워 둔 값 자리). 단위만 있는 칸·쌍점으로 끝나는 칸은 놓인 자리를 봐야 하므로 여기서 보지 않는다. */
+export function isFormatText(text: string): boolean {
+  const t = unspread(text.replace(/\n/gu, ' '));
+  if (t.trim() === '') return false;
+  const all = t.replace(/\s/gu, '').length;
+  let mask = 0;
+  for (const m of t.matchAll(DATE_MASK)) mask += m[0].length;
+  if (mask > 0 && mask / all >= 0.4) return true;
+  return UNIT_GAP.test(t) || SLOT_PAREN.test(t) || COLON_GAP.test(t);
+}
+
+/** 단위·기호만 있는 글인가("%", "원", "@", "(우)") */
+export const isUnitOnly = (text: string): boolean => UNIT_ONLY.test(squash(text));
+
+/** 고르는 글인가: 빈 대괄호("기초[  ] 응용[  ]", "[  ] 신청용"), 낱말 뒤 빈 괄호가 둘 이상("예(  ) 아니오(  )"), 낱말과 섞인 □ 가 둘 이상("□ 예 □ 아니오") */
+export function isCheckText(text: string): boolean {
+  const t = squash(text);
+  if (/\[\s{0,3}\]/u.test(t)) return true;
+  if ((t.match(/[가-힣A-Za-z]\s*[(（]\s+[)）]/gu) ?? []).length >= 2) return true;
+  return (t.match(/[□☐]\s*[가-힣A-Za-z]/gu) ?? []).length >= 2;
+}
+
+/** 법령 서식의 서식 표시("■ … 시행규칙 [별지 제1호서식]"). 제목이 아니다. */
+export const isFormMark = (text: string): boolean => /\[\s*별\s*[지표][^\]]*\]/u.test(text) || /제\s*\d+\s*호\s*서식/u.test(text);
+
+/** 작성요령 표의 제목에 쓰는 말 */
+export const GUIDE_TITLE = /(작성\s*요령|작성\s*방법|기재\s*요령|기재\s*방법|작성\s*안내|유의\s*사항|주의\s*사항)/u;
+/** 안내 상자의 첫 줄 표시(•, ※, ☞) */
+export const BOX_START = /^\s*[•※☞]/u;
+
+const KOREAN_ORDER = '[가나다라마바사아자차카타파하]';
+/** 제목 번호의 갈래. 문서마다 단계 순서가 달라서 갈래만 가리고, 단계는 나온 순서로 정한다. */
+const TITLE_MARKERS: Array<[string, RegExp]> = [
+  ['Ⅰ', /^(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\s*[.)]?|[IVX]{1,4}\.)\s*\S/u],
+  ['장', /^제\s*\d+\s*[장절편부]\s*\S/u],
+  ['□', /^[□■]\s*\S/u],
+  ['1-1)', /^\d{1,2}\s*-\s*\d{1,2}\s*[).]/u],
+  ['1.', /^\d{1,2}\s*\.(?!\d)\s*\S/u],
+  ['1)', /^\d{1,2}\s*\)\s*\S/u],
+  ['(1)', /^[(（]\d{1,2}[)）]\s*\S/u],
+  ['가.', new RegExp(`^${KOREAN_ORDER}\\s*\\.\\s*\\S`, 'u')],
+  ['가)', new RegExp(`^${KOREAN_ORDER}\\s*\\)\\s*\\S`, 'u')],
+  ['(가)', new RegExp(`^[(（]${KOREAN_ORDER}[)）]\\s*\\S`, 'u')],
+  ['①', /^[①-⑳]\s*\S/u],
+];
+
+/**
+ * 짧은 제목 줄이면 번호의 갈래("1.", "1)", "(1)", "가." …)를, 아니면 null 을 준다.
+ * 끝의 괄호 덧말("(해당 시 작성합니다)")을 빼고 60자 이하이며, 문장으로 끝나지 않고, 쌍점 뒤에 설명이 붙지 않은 줄만 제목으로 본다.
+ */
+export function titleMarker(text: string): string | null {
+  const t = squash(text);
+  if (t === '' || isFormMark(t)) return null;
+  const core = t.replace(/\s*[(（][^()（）]*[)）]\s*$/u, '').trim();
+  if (core.length < 2 || core.length > 60 || SENTENCE_END.test(core) || /[:：]\s*\S/u.test(core)) return null;
+  return numberMarker(core);
+}
+
+/** 줄 앞 번호의 갈래("1.", "1)", "(1)", "가." …). 길이·문장 모양은 보지 않는다. 없으면 null */
+export function numberMarker(text: string): string | null {
+  const t = squash(text);
+  for (const [kind, re] of TITLE_MARKERS) if (re.test(t)) return kind;
+  return null;
 }

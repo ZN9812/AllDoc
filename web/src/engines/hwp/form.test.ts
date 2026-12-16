@@ -251,3 +251,175 @@ describe('양식 분석 — 규격 읽기', () => {
     ]);
   });
 });
+
+/** 칸 하나에 여러 문단을 넣는다(첫 문단은 이미 있고, 나머지는 문단 나누기로 늘린다). */
+function cellLines(d: HwpDocument, t: TableAt, cell: number, lines: string[]): void {
+  lines.forEach((line, q) => {
+    if (q > 0) d.splitParagraphInCell(0, t.host, t.control, cell, q - 1, d.getCellParagraphLength(0, t.host, t.control, cell, q - 1));
+    if (line) d.insertTextInCell(0, t.host, t.control, cell, q, 0, line);
+  });
+}
+
+const fieldsOf = (lines: string[]) => analyzeForm(openSample(lines).model.formFacts()).fields;
+
+describe('양식 분석 — 서술형 자리', () => {
+  it('제목 줄 바로 아래 이어진 빈 문단은 한 덩어리 서술형 자리이고, 이름은 바로 위 제목이다', () => {
+    const fields = fieldsOf(['1. 사업 개요', '', '', '2. 추진 계획', '※ 단계별로 적는다', '']);
+    expect(fields.map((f) => [f.kind, f.label, f.paragraphs])).toEqual([
+      ['narrative', '1. 사업 개요', [1, 2]],
+      ['narrative', '2. 추진 계획', [5]],
+    ]);
+    expect(fields[1]?.guides).toEqual(['g1']);
+  });
+
+  it('쪽을 감싼 큰 칸 안의 제목 아래 빈 문단도 서술형 자리다', () => {
+    const { result } = openForm({ cells: [['']] }, (d, t) => cellLines(d, t, 0, ['1. 과제 목표', '', '2. 추진 방법', '', '']));
+    expect(result.fields.map((f) => [f.kind, f.label, f.paragraphs.length, f.cell?.depth])).toEqual([
+      ['narrative', '1. 과제 목표', 1, 1],
+      ['narrative', '2. 추진 방법', 2, 1],
+    ]);
+  });
+
+  it('보통 문서의 제목 아래 간격용 빈 줄은 서술형 자리가 아니다', () => {
+    // 다음에 본문 글이 오는 빈 줄
+    expect(fieldsOf(['1. 개요', '', '올해 사업은 예정대로 끝났다.', '2. 결과', '', '매출이 늘었다.'])).toEqual([]);
+    // 글로 채워진 목록 끝의 빈 줄
+    expect(fieldsOf(['1. 추진 배경', '가. 첫째 배경', '나. 둘째 배경', '다. 셋째 배경', '', '2. 사업 범위', '본문이 이어진다.'])).toEqual([]);
+    // 끝에 탭과 쪽 번호가 붙은 목차 줄
+    expect(fieldsOf(['1. 일반 현황\t3', '', '2. 사업 계획\t5', ''])).toEqual([]);
+  });
+});
+
+describe('양식 분석 — 형식 칸과 고르는 칸', () => {
+  it('작성 형식만 든 칸은 format 이고 그 글을 current 에 담는다', () => {
+    const { result } = openForm({ cells: [['작성일', 'YYYY. MM. DD'], ['참여율', '   %'], ['사업비', '총     천원'], ['주소', '(우      )'], ['참여 기관', '기관명:     (역할:     )']] });
+    expect(result.fields.map((f) => [f.kind, f.label, f.current])).toEqual([
+      ['format', '작성일', 'YYYY. MM. DD'],
+      ['format', '참여율', '%'],
+      ['format', '사업비', '총     천원'],
+      ['format', '주소', '(우      )'],
+      ['format', '참여 기관', '기관명:     (역할:     )'],
+    ]);
+  });
+
+  it('본문 줄의 형식도 찾고, 문장 속 숫자·단위나 글자를 벌려 쓴 이름은 형식이 아니다', () => {
+    const fields = fieldsOf(['연구 기간 :     년   월   일 ~     년   월   일', '참여율은 50% 이상인 기관만 신청한다.', '사업비 총액은 3천만원이다.']);
+    expect(fields.map((f) => [f.kind, f.label])).toEqual([['format', '연구 기간']]);
+    const { result } = openForm({ cells: [['회     사     명', ''], ['대  표  자', '']] });
+    expect(result.fields.map((f) => f.kind)).toEqual(['empty', 'empty']);
+  });
+
+  it('고르는 칸·줄("기초[  ] 응용[  ]", □ 여러 개)은 check 다', () => {
+    const { result } = openForm({ cells: [['연구 단계', '기초[  ] 응용[  ] 개발[  ]'], ['동의 여부', '□ 동의함 □ 동의하지 않음']] });
+    expect(result.fields.map((f) => [f.kind, f.label, f.current])).toEqual([
+      ['check', '연구 단계', '기초[  ] 응용[  ] 개발[  ]'],
+      ['check', '동의 여부', '□ 동의함 □ 동의하지 않음'],
+    ]);
+    // □ 하나로 시작하는 제목은 고르는 줄이 아니다
+    expect(fieldsOf(['□ 일반 현황', '사업을 소개한다.'])).toEqual([]);
+  });
+});
+
+describe('양식 분석 — 여러 단계 머리글과 같은 이름', () => {
+  it('여러 단계 머리글은 바깥 단계부터 행 이름·열 이름을 " · " 로 잇는다', () => {
+    const { result } = openForm({ cells: [['구분', '1차년도', ''], ['', '인건비', '장비비'], ['정부', '', ''], ['민간', '', '']] }, (d, t) => {
+      d.mergeTableCells(0, t.host, t.control, 0, 1, 0, 2);
+      d.mergeTableCells(0, t.host, t.control, 0, 0, 1, 0);
+    });
+    expect(result.fields.map((f) => f.label)).toEqual(['정부 · 1차년도 · 인건비', '정부 · 1차년도 · 장비비', '민간 · 1차년도 · 인건비', '민간 · 1차년도 · 장비비']);
+  });
+
+  it('윗행에서 자기 오른쪽 칸을 가리키는 이름은 아래 칸의 열 머리글로 붙이지 않는다', () => {
+    const { result } = openForm({ cells: [['본사 주소', '', ''], ['부채 비율', '', ''], ['유동 비율', '', '']] }, (d, t) => d.mergeTableCells(0, t.host, t.control, 0, 0, 0, 1));
+    expect(result.fields.map((f) => f.label)).toEqual(['본사 주소', '부채 비율', '부채 비율', '유동 비율', '유동 비율']);
+  });
+
+  it('고르는 칸 위의 이름을 그 아래의 다른 칸에 붙이지 않는다', () => {
+    const { result } = openForm({ cells: [['신청서', '공개 여부'], ['구분', '공개[  ] 비공개[  ]'], ['사업명', '']] });
+    expect(result.fields.map((f) => [f.kind, f.label])).toEqual([
+      ['check', '구분 · 공개 여부'],
+      ['empty', '사업명'],
+    ]);
+  });
+
+  it('한 표에서 이름이 같은 칸에는 몇 번째인지(same)를 붙인다', () => {
+    const { result } = openForm({ cells: [['핵심어', '', '', ''], ['성명', '', '', '']] });
+    expect(result.fields.map((f) => [f.label, f.same])).toEqual([
+      ['핵심어', { index: 1, count: 3 }],
+      ['핵심어', { index: 2, count: 3 }],
+      ['핵심어', { index: 3, count: 3 }],
+      ['성명', { index: 1, count: 3 }],
+      ['성명', { index: 2, count: 3 }],
+      ['성명', { index: 3, count: 3 }],
+    ]);
+  });
+});
+
+describe('양식 분석 — 큰 칸 안의 제목과 안내', () => {
+  it('큰 칸 안의 제목을 구역으로 읽고, 법령 서식 표시는 제목이 아니다', () => {
+    const { result } = openForm({
+      before: ['■ 연구관리 규정 시행규칙 [별지 제1호서식]'],
+      cells: [['1. 신청 기관 현황'], ['위와 같이 신청합니다.']],
+      nested: { at: [0, 0], cells: [['기관명', ''], ['대표자', '']] },
+    });
+    expect(result.fields.map((f) => [f.label, f.section])).toEqual([
+      ['기관명', '1. 신청 기관 현황'],
+      ['대표자', '1. 신청 기관 현황'],
+    ]);
+    const mark = analyzeForm(openSample(['■ 연구관리 규정 시행규칙 [별지 제1호서식]', '작성일 : YYYY. MM. DD']).model.formFacts());
+    expect(mark.fields.map((f) => f.section)).toEqual([undefined]);
+  });
+
+  it('끝에 긴 괄호 덧말이 붙은 제목도 큰 제목으로 읽는다', () => {
+    const title = '2. 사업화 전략 (해당하는 때에만 작성하며, 과제의 성격에 따라 필요한 항목을 골라 쓸 수 있습니다)';
+    const { model } = openSample(['1. 개발 목표', '', title, '1) 시장 현황', '', '2) 투자 계획', '']);
+    expect(analyzeForm(model.formFacts()).fields.map((f) => [f.label, f.section])).toEqual([
+      ['1. 개발 목표', '1. 개발 목표'],
+      ['1) 시장 현황', title],
+      ['2) 투자 계획', title],
+    ]);
+  });
+
+  it('"작성 요령" 제목이 붙은 표와 • 로 시작하는 안내 상자는 작성요령이고 채울 곳이 아니다', () => {
+    const titled = openForm({ cells: [['작성 요령'], ['1. 과제명은 공고와 같게 적는다.'], ['2. 금액은 천원 단위로 적는다.']] });
+    expect(titled.result.fields).toEqual([]);
+    expect(titled.result.guides.map((g) => g.text)).toEqual(['1. 과제명은 공고와 같게 적는다.', '2. 금액은 천원 단위로 적는다.']);
+
+    const box = openForm({ before: ['1. 사업 목적'], cells: [['']], after: ['', ''] }, (d, t) => cellLines(d, t, 0, ['• 사업을 하려는 까닭을 적는다', '• 기대 효과도 함께 적는다']));
+    expect(box.result.guides.map((g) => g.text)).toEqual(['• 사업을 하려는 까닭을 적는다', '• 기대 효과도 함께 적는다']);
+    expect(box.result.fields.map((f) => [f.kind, f.label, f.guides])).toEqual([['narrative', '1. 사업 목적', ['g1', 'g2']]]);
+  });
+});
+
+describe('양식 분석 — 좁은 칸과 색칠된 칸', () => {
+  it('좁은 칸이 한 행에 줄지어 있는 일정표의 빈 칸도 센다', () => {
+    const { result } = openForm({ cells: [['구분', '1월', '2월', '3월'], ['설계', '', '', ''], ['시험', '', '', '']] }, (d, t) => {
+      for (const i of [1, 2, 3, 5, 6, 7, 9, 10, 11]) setCell(d, t, i, { width: 1500 });
+    });
+    expect(result.fields.map((f) => f.label)).toEqual(['설계 · 1월', '설계 · 2월', '설계 · 3월', '시험 · 1월', '시험 · 2월', '시험 · 3월']);
+  });
+
+  it('좁고 낮은 꾸밈 격자는 세지 않는다', () => {
+    const { result } = openForm({ cells: [['구분', '1월', '2월', '3월'], ['설계', '', '', '']] }, (d, t) => {
+      for (const i of [5, 6, 7]) setCell(d, t, i, { width: 1500, height: 400 });
+    });
+    expect(result.fields).toEqual([]);
+  });
+
+  it('배경색이 있는 합계 칸도 행·열 이름이 있고 같은 열에 채울 칸이 있으면 센다', () => {
+    const { result } = openForm({ cells: [['구분', '2025년', '2026년'], ['매출', '', ''], ['합계', '', '']] }, (d, t) => {
+      for (const i of [7, 8]) setCell(d, t, i, { fillType: 'solid', fillColor: '#e0e0e0' });
+    });
+    expect(result.fields.map((f) => f.label)).toEqual(['매출 · 2025년', '매출 · 2026년', '합계 · 2025년', '합계 · 2026년']);
+  });
+});
+
+describe('양식 분석 — 잘못 읽기 막기', () => {
+  it('괄호 속 "사진"이나 좁은 칸은 사진 자리가 아니다', () => {
+    const { result } = openForm({ cells: [['증빙 제출 여부(사진 자료 포함)', ''], ['현장 사진', '']] }, (d, t) => setCell(d, t, 3, { width: 3000 }));
+    expect(result.fields.map((f) => [f.kind, f.label])).toEqual([
+      ['empty', '증빙 제출 여부(사진 자료 포함)'],
+      ['empty', '현장 사진'],
+    ]);
+  });
+});

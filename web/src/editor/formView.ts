@@ -2,7 +2,7 @@ import { areaLabel, placeLabel, type FormAnalysis, type FormField, type FormFiel
 
 // 양식 탭(FormPane)이 쓰는 순수 함수: 묶기와 문구 만들기. 화면과 store 에 기대지 않는다.
 
-export const FORM_KIND_NAME: Record<FormFieldKind, string> = { empty: '빈 칸', example: '예시', bullet: '글머리 줄', image: '그림 자리' };
+export const FORM_KIND_NAME: Record<FormFieldKind, string> = { empty: '빈 칸', example: '예시', bullet: '글머리 줄', image: '그림 자리', format: '형식 칸', check: '고르는 칸', narrative: '서술형' };
 export const UNNAMED_FIELD = '이름을 찾지 못한 칸';
 export const NO_SECTION = '큰 제목을 찾지 못한 곳';
 
@@ -66,6 +66,33 @@ export interface FormCounts {
   pages: number | undefined;
 }
 export const formCounts = (a: FormAnalysis): FormCounts => ({ fields: a.fields.length, guides: a.guides.length, rules: a.rules.length, pages: a.pageCount });
+
+/** 같은 이름이 또 있을 때 어느 것인지. 예: "2번째 / 3곳". 없으면 undefined */
+export const sameNote = (f: Pick<FormField, 'same'>): string | undefined => (f.same ? `${f.same.index}번째 / ${f.same.count}곳` : undefined);
+
+/** 갈래마다 몇 곳인지(FORM_KIND_NAME 순서, 있는 갈래만) */
+export function kindCounts(fields: Pick<FormField, 'kind'>[]): { kind: FormFieldKind; name: string; count: number }[] {
+  const n = new Map<FormFieldKind, number>();
+  for (const f of fields) n.set(f.kind, (n.get(f.kind) ?? 0) + 1);
+  return (Object.keys(FORM_KIND_NAME) as FormFieldKind[]).filter((k) => n.has(k)).map((kind) => ({ kind, name: FORM_KIND_NAME[kind], count: n.get(kind) ?? 0 }));
+}
+
+/** 요약 아래 한 줄. 예: "빈 칸 120 · 서술형 24 · 형식 칸 8" */
+export const kindSummary = (fields: Pick<FormField, 'kind'>[]): string => kindCounts(fields).map((k) => `${k.name} ${k.count}`).join(' · ');
+
+/** 채울 곳이 이만큼 이하이면 처음에 모든 큰 제목을 펼친다 */
+export const OPEN_ALL_LIMIT = 60;
+
+/** 처음에 펼쳐 둘 큰 제목(section 값). 채울 곳이 OPEN_ALL_LIMIT 이하이면 모두, 아니면 첫 제목만 */
+export function initialOpenSections(sections: Pick<FieldSection, 'section' | 'entries'>[]): Set<string> {
+  const total = sections.reduce((sum, s) => sum + s.entries.reduce((n, e) => n + (e.type === 'row' ? e.fields.length : 1), 0), 0);
+  if (total <= OPEN_ALL_LIMIT) return new Set(sections.map((s) => s.section));
+  const first = sections[0];
+  return new Set(first ? [first.section] : []);
+}
+
+/** 큰 제목 하나에 든 채울 곳 수(행 묶음 안의 칸 포함) */
+export const sectionFieldCount = (sec: Pick<FieldSection, 'entries'>): number => sec.entries.reduce((n, e) => n + (e.type === 'row' ? e.fields.length : 1), 0);
 
 export const isEmptyAnalysis = (a: FormAnalysis): boolean => a.fields.length === 0;
 

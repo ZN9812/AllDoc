@@ -49,3 +49,11 @@ describe('규격 읽기', () => {
     expect(read('작년에 3페이지를 썼다', false)).toEqual([]);
   });
 });
+
+describe('규격 읽기 — 조건을 말하는 금액', () => {
+  it('"이상인 경우", "[… 이하 사업]"처럼 조건을 말하는 금액은 금액 기준이 아니다', () => {
+    expect(read('※ 매출이 3천만원 이상인 경우 증빙을 붙인다')).not.toContainEqual(['amount', expect.anything()]);
+    expect(read('[500만원 이하 사업] 결과를 요약한다')).not.toContainEqual(['amount', expect.anything()]);
+    expect(read('※ 사업비는 500만원 이하로 작성')).toEqual([['amount', { max: 5_000_000, unit: 'won' }]]);
+  });
+});
