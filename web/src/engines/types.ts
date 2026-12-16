@@ -1,4 +1,4 @@
-import type { DocKind, DocSummary, Op } from '@alldoc/shared';
+import type { DocKind, DocSummary, FormAnalysis, Op } from '@alldoc/shared';
 
 /** 왼쪽 쪽 목록에 필요한 것. 엔진이 쪽을 알려 준다. */
 export interface PagesApi {
@@ -55,6 +55,8 @@ export interface EngineHandle {
   exportOptions(): ExportOption[];
   /** AI 와 서식 점검에 넘길 문서 요약. opts 는 LaTeX 프로젝트만 본다. */
   summarize(opts?: SummarizeOptions): Promise<DocSummary>;
+  /** 양식 분석: 채울 곳·작성요령·규격을 찾는다. 문서를 바꾸지 않는다. 지원하지 않는 편집기에는 없다(지금은 한글만). */
+  analyzeForm?(): Promise<FormAnalysis>;
   /** 변경을 한 묶음으로 적용한다. 하나라도 실패하면 모두 되돌리고 실패를 돌려준다. */
   apply(ops: Op[]): Promise<ApplyResult>;
   setHighlights(state: HighlightState): void;

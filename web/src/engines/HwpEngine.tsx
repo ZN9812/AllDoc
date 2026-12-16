@@ -1,6 +1,7 @@
 import { createStudio, type RhwpEditor } from '@rhwp/editor';
 import { useEffect, useRef, useState } from 'react';
 import { areaLabel, areaName, KIND_MIME, type AreaPlace } from '@alldoc/shared';
+import { analyzeForm } from '../forms/analyze';
 import { loadHwpCore } from './hwp/core';
 import { HwpModel, type CellFocus, type HwpFormat } from './hwp/model';
 import type { ApplyFailure, EngineHandle, EngineProps, ExportOption } from './types';
@@ -182,6 +183,8 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
             },
           ],
           summarize: async () => (await sync()).summarize(),
+          // 양식 분석: 문서를 고치지 않고 읽기만 한다(AI 호출 없음).
+          analyzeForm: async () => analyzeForm((await sync()).formFacts()),
           apply: async (ops) => {
             busyNow = true;
             setBusy('AI 변경을 적용하는 중…');

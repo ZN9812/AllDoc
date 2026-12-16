@@ -87,6 +87,7 @@ export default function EditorPage({ id }: { id: string }) {
   }, [id]);
 
   const onDirty = useCallback(() => {
+    useEditor.getState().markDocChanged();
     dirty.current = true;
     setEdited(true);
     setSave((s) => (s.kind === 'saving' ? s : { kind: 'saving' }));

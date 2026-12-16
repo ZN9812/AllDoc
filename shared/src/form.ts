@@ -1,0 +1,66 @@
+import type { AreaPlace, CellPlace } from './style';
+
+// 양식 분석(docs/WORKFLOW.md W1)의 결과. 문서를 바꾸지 않고 "채울 곳 · 작성요령 · 규격"을 찾아 목록으로 낸다.
+// 문단 번호(paragraphs)는 DocSummary 와 같은 문단 칸 번호다. 다만 요약에서 빠지는 빈 문단의 번호도 들어온다.
+
+/**
+ * 채울 곳의 갈래.
+ * empty 빈 칸 · example 예시 글이 들어 있어 바꿔 써야 하는 칸 · bullet 글머리(◦, -)만 있는 줄 · image 그림을 넣을 자리
+ */
+export const FORM_FIELD_KINDS = ['empty', 'example', 'bullet', 'image'] as const;
+export type FormFieldKind = (typeof FORM_FIELD_KINDS)[number];
+
+export interface FormField {
+  /** 이 분석 안에서만 쓰는 이름(문서 순서: f1, f2, …) */
+  id: string;
+  kind: FormFieldKind;
+  /** 항목 이름. 표에서는 행 이름과 열 이름을 " · " 로 잇는다. 찾지 못하면 빈 글(지어내지 않는다). */
+  label: string;
+  /** 이 칸이 속한 큰 제목(예: "1. 문제 인식"). 찾지 못하면 없다. */
+  section?: string;
+  /** 지금 든 글(예시 글이나 글머리). 빈 칸이면 빈 글 */
+  current: string;
+  /** 이 칸에 든 문단 칸 번호(문서 순서). 하나 이상 */
+  paragraphs: number[];
+  cell?: CellPlace;
+  area?: AreaPlace;
+  /** 이 칸에 해당하는 작성요령(FormGuide.id) */
+  guides: string[];
+  /** 같은 모양의 행이 되풀이되는 표에 든 칸이면 그 표 번호와 행 번호(1부터). 화면이 행으로 묶어 보여 준다. */
+  row?: { table: number; row: number };
+}
+
+/** 양식이 글로 적어 둔 작성요령·안내 문구 */
+export interface FormGuide {
+  id: string;
+  text: string;
+  paragraphs: number[];
+  section?: string;
+}
+
+/**
+ * 글에서 읽은 규격의 갈래.
+ * pages 쪽수 · chars 글자 수 · fontSize 글자 크기 · lineSpacing 줄 간격 · amount 금액 · remove 지우고 내야 할 것 · privacy 빼거나 가릴 개인정보
+ * structure 바꾸면 안 되거나 바꿔도 되는 양식 구조 · other 그 밖의 지시
+ */
+export const FORM_RULE_KINDS = ['pages', 'chars', 'fontSize', 'lineSpacing', 'amount', 'remove', 'privacy', 'structure', 'other'] as const;
+export type FormRuleKind = (typeof FORM_RULE_KINDS)[number];
+
+export interface FormRule {
+  id: string;
+  kind: FormRuleKind;
+  /** 양식에 적힌 문장 그대로 */
+  text: string;
+  /** 문장에서 읽은 숫자 기준. 읽지 못했으면 없다(추측하지 않는다). */
+  limit?: { max?: number; min?: number; /** "내외"처럼 어림으로 적힌 값 */ about?: number; unit: 'page' | 'char' | 'pt' | 'percent' | 'won' };
+  paragraphs: number[];
+  section?: string;
+}
+
+export interface FormAnalysis {
+  fields: FormField[];
+  guides: FormGuide[];
+  rules: FormRule[];
+  /** 지금 문서의 쪽수(편집기가 센 값) */
+  pageCount?: number;
+}

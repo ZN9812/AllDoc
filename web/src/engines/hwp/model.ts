@@ -27,6 +27,7 @@ import {
 } from '@alldoc/shared';
 import { applyAtomic, stale, unsupported, type OneResult } from '../applyOps';
 import type { ApplyFailure, ApplyResult } from '../types';
+import type { FormFacts, FormParagraph, FormRun, FormTable } from '../../forms/facts';
 
 /** 코어 문서 객체 중 이 모듈이 쓰는 부분만 좁혀 둔 약속(시험에서는 진짜 코어를, 화면에서는 브라우저의 코어를 끼운다). */
 export interface HwpDocLike {
@@ -71,6 +72,8 @@ export interface HwpDocLike {
   applyCharFormatInCell(section: number, parentPara: number, control: number, cell: number, cellPara: number, start: number, end: number, propsJson: string): string;
   setCharShapeIdInCell(section: number, parentPara: number, control: number, cell: number, cellPara: number, start: number, end: number, charShapeId: number): string;
   getTableProperties(section: number, parentPara: number, control: number): string;
+  /** 본문에 놓인 표 칸의 속성(배경색 등). 양식 분석이 칸 배경색을 읽는 데만 쓴다. */
+  getCellProperties(section: number, parentPara: number, control: number, cell: number): string;
   // 문단 서식은 코어가 경로 기반 함수를 주지 않아서, 본문에 놓인 표(깊이 1)의 칸과 본문에 놓인 글상자·그림 캡션(깊이 1, 칸 번호 0)과 표 캡션(칸 번호 65534)만 읽고 바꿀 수 있다.
   getCellParaPropertiesAt(section: number, parentPara: number, control: number, cell: number, cellPara: number): string;
   applyParaFormatInCell(section: number, parentPara: number, control: number, cell: number, cellPara: number, propsJson: string): string;
@@ -107,6 +110,8 @@ export interface HwpDocLike {
    * 그래서 표 안의 표·글상자를 찾는 데는 쓰지 않고, 모든 표 칸·글상자 문단을 직접 살핀다.
    */
   getControls?(): string;
+  /** 누름틀(입력 칸) 목록. 양식 분석이 빈 입력 칸을 찾는 데만 쓴다. */
+  getFieldList?(): string;
   /** 묶음 모드: 그 사이의 변경은 쪽 나누기 계산을 건너뛰고, 끝낼 때 한 번만 한다(큰 문서에서 수백 배 빠르다). */
   beginBatch?(): string;
   endBatch?(): string;
@@ -205,6 +210,33 @@ interface NoteSlot {
 
 type Slot = BodySlot | CellSlot | BoxSlot | CaptionSlot | HfSlot | NoteSlot;
 
+/** 문단 칸을 만들며 함께 적어 둔 표 하나(양식 분석용). owner 는 표가 놓인 문단 칸이다. */
+interface TableRecord {
+  number: number;
+  depth: number;
+  owner: Slot;
+  sec: number;
+  host: number;
+  tablePath: CellStep[];
+  rows: number;
+  cols: number;
+  inBox: boolean;
+  cells: Array<{ index: number; row: number; col: number; rowSpan: number; colSpan: number; slots: Slot[] }>;
+}
+
+/**
+ * 문단 칸을 만들며 함께 적어 둔 표·글상자가 아닌 개체(양식 분석이 그림을 세는 데 쓴다). owner 는 개체가 놓인 문단 칸이다.
+ * 글 캡션이 달린 그림은 만들 때 이미 그림인 줄 안다. 나머지는 구역 설정·직선 같은 것도 섞여 있어서, 그림인지는 필요할 때(양식 분석) 가린다.
+ */
+interface ObjectRecord {
+  owner: Slot;
+  sec: number;
+  host: number;
+  paragraphPath: CellStep[];
+  control: number;
+  picture: boolean | null;
+}
+
 /**
  * 코어가 돌려주는 JSON 중 getFootnoteInfo 는 글 속의 탭·줄바꿈 같은 제어 문자를 이스케이프하지 않는다(실제 예제 문서에서 확인했다).
  * JSON 은 문자열 안의 제어 문자를 허용하지 않아서 그대로는 읽히지 않으므로, 제어 문자를 \uXXXX 로 바꿔서 읽는다.
@@ -289,6 +321,8 @@ const MAX_SLOTS = 200_000;
 const MAX_CONTROLS_PER_PARAGRAPH = 64;
 /** 머리말·꼬리말 하나, 각주 하나가 담는 문단을 이 수까지만 읽는다. */
 const MAX_AREA_PARAGRAPHS = 500;
+/** 양식 분석이 글자 모양 구간을 읽는 글자 수의 상한(문단 하나당). 글자마다 코어를 불러서, 아주 긴 문단에서 오래 걸리지 않게 한다. */
+const MAX_RUN_CHARS = 2000;
 /**
  * 편집기를 표 칸으로 이동시키는 데 걸리는 시간은 가장 바깥 표의 크기에 따라 크게 달라진다. 실제 문서 11개(표 하나당 문단 70개 이하)에서는
  * 글을 선택해도 3~22ms 였지만, 한 표에 문단이 1,588개 든 문서에서는 선택하면 칸 크기와 상관없이 약 13초, 캐럿만 옮겨도 칸에 따라 최대 8초가 걸렸다
@@ -357,6 +391,9 @@ export class HwpModel {
   private unreadableNotes = 0;
   /** 찾은 표(글상자 안의 표 포함)와 글상자(글이 없는 것 포함)의 수, 그중 본문 문단에 바로 놓인 글상자의 수, 읽은 그림 캡션·표 캡션(개체)의 수 */
   private found = { tables: 0, boxes: 0, bodyBoxes: 0, pictureCaptions: 0, tableCaptions: 0 };
+  /** 문단 칸을 만들며 적어 둔 표와 그 밖의 개체(양식 분석용. summarize 는 쓰지 않는다) */
+  private tableRecords: TableRecord[] = [];
+  private objectRecords: ObjectRecord[] = [];
 
   constructor(
     private readonly doc: HwpDocLike,
@@ -439,6 +476,10 @@ export class HwpModel {
   private buildBodySlots(): Slot[] {
     const doc = this.doc;
     const out: Slot[] = [];
+    const tableRecords: TableRecord[] = [];
+    const objectRecords: ObjectRecord[] = [];
+    this.tableRecords = tableRecords;
+    this.objectRecords = objectRecords;
     let tables = 0;
     let boxes = 0;
     let bodyBoxes = 0;
@@ -516,8 +557,9 @@ export class HwpModel {
     /**
      * tablePath 의 마지막 단계(controlIndex)가 가리키는 표의 모든 칸 안 문단을 담는다. depth 1 은 본문에 놓인 표.
      * inBox 는 이 표가 든 가장 안쪽 글상자의 번호(글상자 안의 표면 그 칸 문단은 글상자 칸으로 담는다), 글상자 안이 아니면 null.
+     * owner 는 이 표가 놓인 문단 칸이다(양식 분석이 표의 행·열·병합과 함께 쓴다).
      */
-    const visitTable = (sec: number, host: number, tablePath: CellStep[], depth: number, inBox: number | null): void => {
+    const visitTable = (sec: number, host: number, tablePath: CellStep[], depth: number, inBox: number | null, owner: Slot): void => {
       if (depth > MAX_TABLE_DEPTH || out.length >= MAX_SLOTS) return;
       const last = tablePath[tablePath.length - 1] as CellStep;
       const base = tablePath.slice(0, -1);
@@ -525,23 +567,30 @@ export class HwpModel {
       const caption = base.length === 0 ? tableCaption(sec, host, last.controlIndex, number) : null;
       if (caption?.before) out.push(...caption.slots);
       try {
-        const dim = parse<{ cellCount: number }>(base.length === 0 ? doc.getTableDimensions(sec, host, last.controlIndex) : doc.getTableDimensionsByPath(sec, host, JSON.stringify(tablePath)));
+        const dim = parse<{ cellCount: number; rowCount?: number; colCount?: number }>(
+          base.length === 0 ? doc.getTableDimensions(sec, host, last.controlIndex) : doc.getTableDimensionsByPath(sec, host, JSON.stringify(tablePath)),
+        );
+        const record: TableRecord = { number, depth, owner, sec, host, tablePath, rows: dim.rowCount ?? 0, cols: dim.colCount ?? 0, inBox: inBox !== null, cells: [] };
+        tableRecords.push(record);
         for (let k = 0; k < dim.cellCount; k++) {
           const cellRef = [...base, { controlIndex: last.controlIndex, cellIndex: k, cellParaIndex: 0 }];
-          const info = parse<{ row: number; col: number }>(
+          const info = parse<{ row: number; col: number; rowSpan?: number; colSpan?: number }>(
             base.length === 0 ? doc.getCellInfo(sec, host, last.controlIndex, k) : doc.getCellInfoByPath(sec, host, JSON.stringify(cellRef)),
           );
+          const cell: TableRecord['cells'][number] = { index: k, row: info.row, col: info.col, rowSpan: info.rowSpan ?? 1, colSpan: info.colSpan ?? 1, slots: [] };
+          record.cells.push(cell);
           const count = doc.getCellParagraphCountByPath(sec, host, JSON.stringify(cellRef));
           for (let q = 0; q < count; q++) {
             if (out.length >= MAX_SLOTS) return;
             const path = [...base, { controlIndex: last.controlIndex, cellIndex: k, cellParaIndex: q }];
             const pathJson = JSON.stringify(path);
-            out.push(
+            const slot: Slot =
               inBox === null
                 ? { kind: 'cell', sec, host, path, pathJson, place: { table: number, row: info.row + 1, col: info.col + 1, depth }, tableWeight: 0 }
-                : { kind: 'box', sec, host, path, pathJson, place: { kind: 'textbox', number: inBox }, innerIsBox: false, tableWeight: 0 },
-            );
-            visitParagraphControls(sec, host, path, depth, inBox);
+                : { kind: 'box', sec, host, path, pathJson, place: { kind: 'textbox', number: inBox }, innerIsBox: false, tableWeight: 0 };
+            out.push(slot);
+            cell.slots.push(slot);
+            visitParagraphControls(sec, host, path, depth, inBox, slot);
           }
         }
       } catch {
@@ -554,16 +603,19 @@ export class HwpModel {
      * 문단(경로 paragraphPath, 본문 문단이면 빈 목록)에 든 컨트롤 j 가 글상자를 가진 도형이면 그 글상자 안 문단을 모두 담고,
      * 글 캡션이 달린 그림이면 그 캡션 문단을 모두 담는다. 그림은 글 캡션이 달리면 경로 함수로 문단이 읽혀서 글상자와 구별되지 않으므로, 갈래를 확인한다.
      */
-    const visitBox = (sec: number, host: number, paragraphPath: CellStep[], j: number, depth: number): void => {
+    const visitBox = (sec: number, host: number, paragraphPath: CellStep[], j: number, depth: number, owner: Slot): void => {
       if (depth > MAX_TABLE_DEPTH || out.length >= MAX_SLOTS) return;
       let count: number;
       try {
         count = doc.getCellParagraphCountByPath(sec, host, JSON.stringify([...paragraphPath, { controlIndex: j, cellIndex: 0, cellParaIndex: 0 }]));
       } catch {
-        return; // 글상자가 아닌 컨트롤(그림·직선·묶음 등)
+        // 글상자가 아닌 컨트롤(그림·직선·묶음·구역 설정 등). 그림인지는 양식 분석이 필요할 때 가린다.
+        objectRecords.push({ owner, sec, host, paragraphPath, control: j, picture: null });
+        return;
       }
       const label = this.controlLabel(sec, host, paragraphPath, j);
       if (label === '[그림]') {
+        objectRecords.push({ owner, sec, host, paragraphPath, control: j, picture: true });
         const number = ++pictureCaptions;
         const place: AreaPlace = { kind: 'caption', of: 'picture', number };
         for (let q = 0; q < Math.min(count, MAX_AREA_PARAGRAPHS) && out.length < MAX_SLOTS; q++) {
@@ -577,25 +629,26 @@ export class HwpModel {
       if (paragraphPath.length === 0) bodyBoxes++;
       for (let q = 0; q < Math.min(count, MAX_AREA_PARAGRAPHS) && out.length < MAX_SLOTS; q++) {
         const path = [...paragraphPath, { controlIndex: j, cellIndex: 0, cellParaIndex: q }];
-        out.push({ kind: 'box', sec, host, path, pathJson: JSON.stringify(path), place: { kind: 'textbox', number }, innerIsBox: true, tableWeight: 0 });
-        visitParagraphControls(sec, host, path, depth, number);
+        const slot: Slot = { kind: 'box', sec, host, path, pathJson: JSON.stringify(path), place: { kind: 'textbox', number }, innerIsBox: true, tableWeight: 0 };
+        out.push(slot);
+        visitParagraphControls(sec, host, path, depth, number, slot);
       }
     };
 
     /** 표 칸·글상자 안 문단에 들어 있는 표(표 안의 표)와 글상자를 찾아 따라간다. */
-    const visitParagraphControls = (sec: number, host: number, paragraphPath: CellStep[], depth: number, inBox: number | null): void => {
+    const visitParagraphControls = (sec: number, host: number, paragraphPath: CellStep[], depth: number, inBox: number | null, owner: Slot): void => {
       for (let j = 0; j < MAX_CONTROLS_PER_PARAGRAPH; j++) {
         const probe = [...paragraphPath, { controlIndex: j, cellIndex: 0, cellParaIndex: 0 }];
         try {
           doc.getTableDimensionsByPath(sec, host, JSON.stringify(probe));
         } catch (e) {
           if (NOT_A_TABLE.test(e instanceof Error ? e.message : String(e))) {
-            visitBox(sec, host, paragraphPath, j, depth + 1);
+            visitBox(sec, host, paragraphPath, j, depth + 1, owner);
             continue;
           }
           return; // 더 이상 컨트롤이 없다("범위 초과") 또는 알 수 없는 오류
         }
-        visitTable(sec, host, probe, depth + 1, inBox);
+        visitTable(sec, host, probe, depth + 1, inBox, owner);
       }
     };
 
@@ -603,7 +656,8 @@ export class HwpModel {
       const count = doc.getParagraphCount(s);
       for (let p = 0; p < count; p++) {
         if (out.length >= MAX_SLOTS) return this.finishBodySlots(out, { tables, boxes, bodyBoxes, pictureCaptions, tableCaptions });
-        out.push({ kind: 'body', sec: s, para: p });
+        const bodySlot: BodySlot = { kind: 'body', sec: s, para: p };
+        out.push(bodySlot);
         let positions: unknown;
         try {
           positions = parse<unknown>(doc.getControlTextPositions(s, p));
@@ -624,8 +678,8 @@ export class HwpModel {
           } catch {
             isTable = false; // 표가 아닌 컨트롤(구역 설정, 그림, 글상자 등)
           }
-          if (isTable) visitTable(s, p, [{ controlIndex: c, cellIndex: 0, cellParaIndex: 0 }], 1, null);
-          else visitBox(s, p, [], c, 1);
+          if (isTable) visitTable(s, p, [{ controlIndex: c, cellIndex: 0, cellParaIndex: 0 }], 1, null, bodySlot);
+          else visitBox(s, p, [], c, 1, bodySlot);
           // 이 표·글상자·그림 캡션(안쪽 표·글상자 포함)이 담은 문단 칸은 모두 방금 더해진 것들이다.
           for (let k = first; k < out.length; k++) (out[k] as PathSlot).tableWeight = out.length - first;
         }
@@ -1001,6 +1055,162 @@ export class HwpModel {
       paragraphs.push(info);
     });
     return { kind: this.format, paragraphs, pageCount: this.doc.pageCount() };
+  }
+
+  // ───────────────────────── 양식 분석에 넘길 사실 ─────────────────────────
+
+  /**
+   * 양식 분석(web/src/forms)에 넘길 사실: 모든 문단 칸(빈 문단 포함)의 글·글자색 구간·기울임, 표의 행·열·병합과 칸 배경색, 칸에 든 그림·표.
+   * 문단 칸 목록을 만들 때 적어 둔 표·개체를 그대로 쓴다(문서를 다시 걷지 않는다). 문서는 바꾸지 않는다.
+   * 그림인지 가리는 데 쓰는 복사(copyControl)는 이 문서 객체 안의 복사 칸만 쓴다(편집기 화면과 무관하다).
+   */
+  formFacts(): FormFacts {
+    const list = this.slotList();
+    const indexOf = new Map<Slot, number>();
+    list.forEach((slot, i) => indexOf.set(slot, i));
+
+    const pictures = new Map<number, number>();
+    const objects = new Map<number, number>();
+    for (const o of this.objectRecords) {
+      o.picture ??= this.controlLabel(o.sec, o.host, o.paragraphPath, o.control) === '[그림]';
+      const at = indexOf.get(o.owner);
+      if (at === undefined) continue;
+      const into = o.picture ? pictures : objects;
+      into.set(at, (into.get(at) ?? 0) + 1);
+    }
+
+    const tablesAt = new Map<number, number[]>();
+    const tables: FormTable[] = [];
+    for (const t of this.tableRecords) {
+      const at = indexOf.get(t.owner);
+      if (at === undefined) continue;
+      tablesAt.set(at, [...(tablesAt.get(at) ?? []), t.number]);
+      const flat = t.tablePath.length === 1 ? (t.tablePath[0] as CellStep).controlIndex : null;
+      tables.push({
+        number: t.number,
+        depth: t.depth,
+        rows: t.rows,
+        cols: t.cols,
+        paragraph: at,
+        inBox: t.inBox,
+        cells: t.cells.map((c) => {
+          const look = flat === null ? {} : this.cellLook(t.sec, t.host, flat, c.index);
+          return {
+            row: c.row,
+            col: c.col,
+            rowSpan: c.rowSpan,
+            colSpan: c.colSpan,
+            paragraphs: c.slots.flatMap((s) => (indexOf.has(s) ? [indexOf.get(s) as number] : [])),
+            ...look,
+          };
+        }),
+      });
+    }
+
+    const inputs = this.clickHereInputs(list);
+
+    const paragraphs: FormParagraph[] = list.map((slot, index) => {
+      let text = '';
+      try {
+        text = this.text(slot);
+      } catch {
+        // 읽지 못한 문단은 빈 글로 둔다(분석은 빈 칸으로 보지 않도록 표가 함께 판단한다).
+      }
+      const info: FormParagraph = {
+        index,
+        text,
+        runs: this.charRuns(slot, text),
+        place: slot.kind === 'body' ? 'body' : slot.kind === 'cell' ? 'cell' : 'area',
+        pictures: pictures.get(index) ?? 0,
+        objects: objects.get(index) ?? 0,
+        tables: tablesAt.get(index) ?? [],
+      };
+      const own = inputs.get(index);
+      if (own) info.inputs = own;
+      if (slot.kind === 'cell') info.cell = slot.place;
+      else if (slot.kind !== 'body') info.area = slot.place;
+      return info;
+    });
+    return { paragraphs, tables, pageCount: this.doc.pageCount() };
+  }
+
+  /**
+   * 누름틀(입력 칸)을 그것이 든 문단 칸 번호별로 모은다. 코어의 누름틀 목록은 위치를 (구역, 본문 문단, 표 칸·글상자 경로)로 주므로
+   * 문단 칸의 경로와 맞춰 찾는다. 머리말·꼬리말·각주 안의 누름틀처럼 맞는 문단 칸이 없으면 뺀다.
+   */
+  private clickHereInputs(list: Slot[]): Map<number, NonNullable<FormParagraph['inputs']>> {
+    const out = new Map<number, NonNullable<FormParagraph['inputs']>>();
+    if (!this.doc.getFieldList) return out;
+    let fields: Array<{ fieldType?: string; name?: string; guide?: string; value?: string; location?: { sectionIndex?: number; paraIndex?: number; path?: Array<{ controlIndex?: number; cellIndex?: number; paraIndex?: number }> } }>;
+    try {
+      fields = JSON.parse(this.doc.getFieldList()) as typeof fields;
+    } catch {
+      return out;
+    }
+    if (!Array.isArray(fields) || fields.length === 0) return out;
+    const keyOf = (sec: number, para: number, path: CellStep[]): string => `${sec}:${para}:${path.map((p) => `${p.controlIndex}/${p.cellIndex}/${p.cellParaIndex}`).join('>')}`;
+    const at = new Map<string, number>();
+    list.forEach((slot, i) => {
+      if (slot.kind === 'body') at.set(keyOf(slot.sec, slot.para, []), i);
+      else if (isPathSlot(slot) && this.flatStep(slot) === null) at.set(keyOf(slot.sec, slot.host, slot.path), i);
+    });
+    for (const f of fields) {
+      const loc = f.location;
+      if (f.fieldType !== 'clickhere' || typeof loc?.sectionIndex !== 'number' || typeof loc.paraIndex !== 'number') continue;
+      const path = (loc.path ?? []).map((p) => ({ controlIndex: p.controlIndex ?? -1, cellIndex: p.cellIndex ?? 0, cellParaIndex: p.paraIndex ?? -1 }));
+      const index = at.get(keyOf(loc.sectionIndex, loc.paraIndex, path));
+      if (index === undefined) continue;
+      out.set(index, [...(out.get(index) ?? []), { name: f.name ?? '', guide: f.guide ?? '', value: f.value ?? '' }]);
+    }
+    return out;
+  }
+
+  /**
+   * 본문에 놓인 표 칸의 배경색(단색일 때만)과 파일에 적힌 너비·높이(HWPUNIT). 코어가 경로 함수를 주지 않아서 표 안의 표는 읽지 못한다(빈 객체).
+   * 쪽에 그려진 크기(getTableCellBboxes)는 부를 때 쪽 배치를 계산해서 큰 문서에서 몇 초씩 걸려(예제 문서에서 0.8초 → 5.7초) 쓰지 않는다.
+   */
+  private cellLook(sec: number, host: number, control: number, cell: number): { fill?: string; width?: number; height?: number } {
+    try {
+      const p = JSON.parse(this.doc.getCellProperties(sec, host, control, cell)) as { fillType?: string; fillColor?: string; width?: number; height?: number };
+      return {
+        ...(p.fillType === 'solid' && typeof p.fillColor === 'string' ? { fill: p.fillColor.toLowerCase() } : {}),
+        ...(typeof p.width === 'number' ? { width: p.width } : {}),
+        ...(typeof p.height === 'number' ? { height: p.height } : {}),
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * 글자 모양(색·기울임·굵게)이 같은 구간들. 코어에 구간을 한 번에 주는 함수가 없어서 글자마다 읽고 이어 붙인다.
+   * 아주 긴 문단은 앞쪽 MAX_RUN_CHARS 글자까지만 읽고 마지막 구간을 끝까지 늘린다. 글자 모양을 읽을 수 없는 곳(각주·미주)은 빈 목록.
+   */
+  private charRuns(slot: Slot, text: string): FormRun[] {
+    if (slot.kind === 'note' || text.length === 0) return [];
+    const runs: FormRun[] = [];
+    let pos = 0; // 자바스크립트 문자열 위치
+    let offset = 0; // 코어 글자 위치
+    try {
+      for (const ch of text) {
+        if (offset >= MAX_RUN_CHARS) break;
+        const c = this.charProps(slot, offset) as (CoreChar & { textColor?: string }) | null;
+        if (!c) return [];
+        const color = (typeof c.textColor === 'string' ? c.textColor : '#000000').toLowerCase();
+        const italic = Boolean(c.italic);
+        const bold = Boolean(c.bold);
+        const last = runs[runs.length - 1];
+        if (last && last.end === pos && last.color === color && last.italic === italic && last.bold === bold) last.end = pos + ch.length;
+        else runs.push({ start: pos, end: pos + ch.length, color, italic, bold });
+        pos += ch.length;
+        offset++;
+      }
+    } catch {
+      // 읽다 만 곳까지만 쓴다.
+    }
+    const last = runs[runs.length - 1];
+    if (last) last.end = text.length;
+    return runs;
   }
 
   // ───────────────────────── 변경 ─────────────────────────

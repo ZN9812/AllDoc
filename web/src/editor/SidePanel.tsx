@@ -3,11 +3,19 @@ import type { DocKind } from '@alldoc/shared';
 import ChangesPane from './ChangesPane';
 import ChatPane from './ChatPane';
 import CompilePane from './CompilePane';
+import FormPane from './FormPane';
 import FormatPane from './FormatPane';
 import { selectPendingCount, useEditor, type Tab } from './store';
 
 const DOC_TABS: Array<{ id: Tab; label: string }> = [
   { id: 'chat', label: 'AI 대화' },
+  { id: 'format', label: '서식 점검' },
+  { id: 'changes', label: '변경 내역' },
+];
+/** 양식 분석(docs/WORKFLOW.md W1)은 한글(HWP·HWPX)에서만 */
+const FORM_TABS: Array<{ id: Tab; label: string }> = [
+  { id: 'chat', label: 'AI 대화' },
+  { id: 'form', label: '양식' },
   { id: 'format', label: '서식 점검' },
   { id: 'changes', label: '변경 내역' },
 ];
@@ -18,7 +26,7 @@ const TEX_TABS: Array<{ id: Tab; label: string }> = [
   { id: 'changes', label: '변경 내역' },
 ];
 
-export const tabsFor = (kind: DocKind): Array<{ id: Tab; label: string }> => (kind === 'tex' ? TEX_TABS : DOC_TABS);
+export const tabsFor = (kind: DocKind): Array<{ id: Tab; label: string }> => (kind === 'tex' ? TEX_TABS : kind === 'hwp' || kind === 'hwpx' ? FORM_TABS : DOC_TABS);
 
 /** 오른쪽 탭 창. 휴대폰에서는 아래에서 올라오는 창이 된다. */
 export default function SidePanel({ kind }: { kind: DocKind }) {
@@ -77,6 +85,7 @@ export default function SidePanel({ kind }: { kind: DocKind }) {
         ))}
       </div>
       {tab === 'chat' && <ChatPane kind={kind} />}
+      {tab === 'form' && (kind === 'hwp' || kind === 'hwpx') && <FormPane />}
       {tab === 'format' && kind !== 'tex' && <FormatPane kind={kind} />}
       {tab === 'compile' && kind === 'tex' && <CompilePane />}
       {tab === 'changes' && <ChangesPane />}

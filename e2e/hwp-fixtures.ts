@@ -492,3 +492,51 @@ export function readHwpCaptions(bytes: Buffer | Uint8Array): CaptionRead[] {
   }
   return out;
 }
+
+/**
+ * 양식 탭 시험용 한글 문서(코어로 직접 만든 것. 실제 기관 양식이 아니다).
+ * 큰 제목 "1. 일반 현황" 아래에 쪽수 규칙 안내(※ ... 10페이지 이내)와 3x2 표(성명·연락처는 빈 칸, 소속 칸은 파란 예시 글),
+ * 큰 제목 "2. 사업 내용" 아래에 글머리 기호만 있는 줄과 오탈자("몇일")가 든 보통 문장이 있다.
+ */
+export const FORM_SAMPLE = {
+  guide: '※ 본문은 목차를 제외하고 10페이지 이내로 작성',
+  cells: [['성명', ''], ['소속', 'OO기술'], ['연락처', '']],
+  example: 'OO기술',
+  typo: '몇일 뒤에 제출합니다.',
+};
+
+export function makeHwpForm(name = 'form-sample.hwp'): Upload {
+  const Doc = core();
+  const d = Doc.createEmpty();
+  d.createBlankDocument();
+  const before = ['1. 일반 현황', FORM_SAMPLE.guide];
+  const after = ['2. 사업 내용', '◦ ', FORM_SAMPLE.typo];
+  let p = 0;
+  for (const line of before) {
+    d.insertText(0, p, 0, line);
+    d.splitParagraph(0, p, d.getParagraphLength(0, p));
+    p++;
+  }
+  const cols = 2;
+  const t = JSON.parse(d.createTable(0, p, 0, FORM_SAMPLE.cells.length, cols)) as { paraIdx: number; controlIdx: number };
+  FORM_SAMPLE.cells.forEach((row, r) =>
+    row.forEach((text, c) => {
+      const cell = r * cols + c;
+      const w = (JSON.parse(d.getCellProperties(0, t.paraIdx, t.controlIdx, cell)) as { width: number }).width;
+      // 새로 만든 표 칸은 높이가 1mm 라 꾸밈 칸으로 보이므로, 한 줄 높이를 적어 둔다.
+      d.setCellProperties(0, t.paraIdx, t.controlIdx, cell, JSON.stringify({ width: w, height: 1700 }));
+      if (text) d.insertTextInCell(0, t.paraIdx, t.controlIdx, cell, 0, 0, text);
+    }),
+  );
+  const exampleCell = 1 * cols + 1;
+  d.applyCharFormatInCell(0, t.paraIdx, t.controlIdx, exampleCell, 0, 0, [...FORM_SAMPLE.example].length, JSON.stringify({ textColor: '#0000ff' }));
+  let q = t.paraIdx + 1;
+  after.forEach((line, i) => {
+    d.insertText(0, q, 0, line);
+    if (i < after.length - 1) {
+      d.splitParagraph(0, q, d.getParagraphLength(0, q));
+      q++;
+    }
+  });
+  return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
+}

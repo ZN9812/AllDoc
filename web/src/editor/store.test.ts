@@ -1,4 +1,4 @@
-import type { DocSummary, Op, Proposal } from '@alldoc/shared';
+import type { DocSummary, FormAnalysis, Op, Proposal } from '@alldoc/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { attachGuards } from '../ai/guards';
 import { applyAtomic } from '../engines/applyOps';
@@ -283,5 +283,152 @@ describe('같은 문단에 제안이 여러 개일 때(문단 글의 지문)', (
     await useEditor.getState().applyItem('a');
     expect(item('a')?.status).toBe('applied');
     expect(eng.text).toBe('며칠 뒤에 할려고 해요!');
+  });
+});
+
+describe('양식 분석 상태', () => {
+  const analysis = (n: number): FormAnalysis => ({
+    fields: [{ id: 'f1', kind: 'empty', label: `칸${n}`, current: '', paragraphs: [n], guides: [] }],
+    guides: [],
+    rules: [],
+  });
+  /** 분석 함수를 가진 가짜 편집기. release 를 불러야 결과가 나온다. */
+  function formEngine() {
+    const base = fakeEngine('가\n나');
+    const pending: Array<(a: FormAnalysis) => void> = [];
+    const rejects: Array<(e: Error) => void> = [];
+    base.handle.analyzeForm = () =>
+      new Promise<FormAnalysis>((res, rej) => {
+        pending.push(res);
+        rejects.push(rej);
+      });
+    return { ...base, release: (a: FormAnalysis, i = 0) => pending[i]?.(a), fail: (i = 0) => rejects[i]?.(new Error('실패')), calls: () => pending.length };
+  }
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it('분석이 끝나면 결과가 올라오고 바뀐 표시는 없다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    const p = useEditor.getState().runFormAnalysis();
+    expect(useEditor.getState().form.status).toBe('running');
+    fe.release(analysis(1));
+    await p;
+    const f = useEditor.getState().form;
+    expect(f.status).toBe('done');
+    expect(f.analysis?.fields[0]?.label).toBe('칸1');
+    expect(f.stale).toBe(false);
+  });
+
+  it('도는 중에 다시 눌러도 한 번만 부른다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    const p = useEditor.getState().runFormAnalysis();
+    void useEditor.getState().runFormAnalysis();
+    expect(fe.calls()).toBe(1);
+    fe.release(analysis(1));
+    await p;
+  });
+
+  it('분석하는 도중 문서가 바뀌면 결과가 와도 바뀐 표시가 붙는다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    const p = useEditor.getState().runFormAnalysis();
+    useEditor.getState().markDocChanged();
+    fe.release(analysis(1));
+    await p;
+    expect(useEditor.getState().form.stale).toBe(true);
+  });
+
+  it('분석한 뒤 문서가 바뀌면 바뀐 표시가 붙고, 다시 분석하면 사라진다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    let p = useEditor.getState().runFormAnalysis();
+    fe.release(analysis(1), 0);
+    await p;
+    useEditor.getState().markDocChanged();
+    expect(useEditor.getState().form.stale).toBe(true);
+    p = useEditor.getState().runFormAnalysis();
+    // 새 결과가 오기 전까지는 예전 목록이 보이므로 바뀐 표시를 지우지 않는다.
+    expect(useEditor.getState().form.stale).toBe(true);
+    fe.release(analysis(2), 1);
+    await p;
+    expect(useEditor.getState().form.stale).toBe(false);
+    expect(useEditor.getState().form.analysis?.fields[0]?.label).toBe('칸2');
+  });
+
+  it('다시 분석하다 실패하면 예전 목록의 바뀐 표시가 그대로 남는다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    let p = useEditor.getState().runFormAnalysis();
+    fe.release(analysis(1), 0);
+    await p;
+    useEditor.getState().markDocChanged();
+    p = useEditor.getState().runFormAnalysis();
+    fe.fail(1);
+    await p;
+    const f = useEditor.getState().form;
+    expect(f.error).toBe('실패');
+    expect(f.analysis?.fields[0]?.label).toBe('칸1');
+    expect(f.stale).toBe(true);
+  });
+
+  it('제안을 적용하거나 되돌려도 바뀐 표시가 붙는다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    const p = useEditor.getState().runFormAnalysis();
+    fe.release(analysis(1));
+    await p;
+    useEditor.getState().addProposals([replace('a', 0, '가', '다')]);
+    await useEditor.getState().applyItem('a');
+    expect(useEditor.getState().form.stale).toBe(true);
+    // 다시 분석하고 되돌리기
+    const p2 = useEditor.getState().runFormAnalysis();
+    fe.release(analysis(2), 1);
+    await p2;
+    expect(useEditor.getState().form.stale).toBe(false);
+    await useEditor.getState().revertItem('a');
+    expect(useEditor.getState().form.stale).toBe(true);
+  });
+
+  it('다른 문서(편집기)로 옮겨 간 뒤에 온 늦은 결과는 버린다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    const p = useEditor.getState().runFormAnalysis();
+    const other = formEngine();
+    useEditor.getState().setEngine(other.handle);
+    expect(useEditor.getState().form.status).toBe('idle');
+    fe.release(analysis(9));
+    await p;
+    expect(useEditor.getState().form.analysis).toBeNull();
+    expect(useEditor.getState().form.status).toBe('idle');
+  });
+
+  it('화면을 떠난(reset) 뒤에 온 결과도 버린다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    const p = useEditor.getState().runFormAnalysis();
+    useEditor.getState().reset();
+    useEditor.getState().setEngine(fe.handle);
+    fe.release(analysis(9));
+    await p;
+    expect(useEditor.getState().form.analysis).toBeNull();
+  });
+
+  it('분석이 실패하면 오류를 알리고 단추를 다시 쓸 수 있다', async () => {
+    const fe = formEngine();
+    useEditor.getState().setEngine(fe.handle);
+    const p = useEditor.getState().runFormAnalysis();
+    fe.fail();
+    await p;
+    const f = useEditor.getState().form;
+    expect(f.status).toBe('idle');
+    expect(f.error).toBe('실패');
+    expect(useToasts.getState().items.length).toBe(1);
+    await flush();
+  });
+
+  it('분석을 지원하지 않는 편집기에서는 아무 일도 하지 않는다', async () => {
+    await useEditor.getState().runFormAnalysis();
+    expect(useEditor.getState().form.status).toBe('idle');
   });
 });

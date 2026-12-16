@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { textGuard, type Op, type ParagraphInfo } from '@alldoc/shared';
 import { describe, expect, it } from 'vitest';
 import { analyzeConsistency } from '../../ai/consistency';
+import { analyzeForm } from '../../forms/analyze';
 import { HwpModel, type HwpFormat } from './model';
 import { loadNodeCore } from './testing';
 
@@ -452,6 +453,27 @@ describe.skipIf(files.length === 0 && !REQUIRED)('실제 한글 문서(예제 �
 
   // 표 하나가 문단 2500개짜리 칸을 가진 문서. 변경마다 쪽 나누기를 다시 계산하면 한 건에 약 0.45초가 걸려 150건이면 70초가 넘는다.
   // 묶음 모드로 끝에 한 번만 계산하면 1초 안팎이다. 느린 환경에서도 구분되도록 넉넉하게 20초를 상한으로 둔다.
+  // 양식 분석(W1)은 문서를 읽기만 한다. 어느 예제에서나 오류 없이 끝나고, 찾은 문단 번호가 문서 안에 있으며, 분석 앞뒤로 내보낸 파일이 같아야 한다.
+  it.each(files)('%s: 양식 분석이 오류 없이 끝나고, 문단 번호가 문서 안에 있으며, 문서를 바꾸지 않는다', (name) => {
+    const { Doc, bytes, kind } = open(name);
+    const model = new HwpModel(new Doc(bytes), kind);
+    const before = model.exportBytes().bytes;
+    const facts = model.formFacts();
+    const result = analyzeForm(facts);
+    const count = facts.paragraphs.length;
+    expect(facts.paragraphs.map((p) => p.index)).toEqual([...Array(count).keys()]);
+    // 요약에 든 문단은 모두 같은 번호·같은 글로 사실 목록에도 있다(요약은 빈 문단을 뺀다).
+    for (const p of model.summarize().paragraphs) expect(facts.paragraphs[p.index]?.text).toBe(p.text);
+    const inDoc = (i: number): boolean => Number.isInteger(i) && i >= 0 && i < count;
+    for (const f of result.fields) {
+      expect(f.paragraphs.length).toBeGreaterThan(0);
+      expect(f.paragraphs.every(inDoc), `${f.id} ${JSON.stringify(f.paragraphs)}`).toBe(true);
+      for (const g of f.guides) expect(result.guides.some((x) => x.id === g)).toBe(true);
+    }
+    for (const x of [...result.guides, ...result.rules]) expect(x.paragraphs.every(inDoc)).toBe(true);
+    expect(Buffer.from(model.exportBytes().bytes).equals(Buffer.from(before))).toBe(true);
+  }, 60_000);
+
   it.skipIf(!files.includes(GIANT))('거대한 표 문서에서도 표 안의 글 150곳을 한 묶음으로 빠르게 고친다', async () => {
     const { Doc, bytes, kind } = open(GIANT);
     const model = new HwpModel(new Doc(bytes), kind);

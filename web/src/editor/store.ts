@@ -1,10 +1,10 @@
 import { create } from 'zustand';
-import { proposalParagraphs, type Criteria, type Op, type Proposal, type StyleProfile } from '@alldoc/shared';
+import { proposalParagraphs, type Criteria, type FormAnalysis, type Op, type Proposal, type StyleProfile } from '@alldoc/shared';
 import type { ConsistencyResult } from '../ai/consistency';
 import type { EngineHandle, HighlightState, HighlightTarget, PagesApi, TexScope } from '../engines/types';
 import { toast } from '../state/toast';
 
-export type Tab = 'chat' | 'format' | 'changes' | 'compile';
+export type Tab = 'chat' | 'form' | 'format' | 'changes' | 'compile';
 export type ItemStatus = 'pending' | 'applied' | 'dismissed' | 'stale' | 'failed';
 
 export interface ProposalItem {
@@ -30,6 +30,16 @@ export interface ReferenceDoc {
   profile: StyleProfile;
 }
 
+/** 양식 분석(W1) 화면 상태. 결과는 분석한 때의 문단 번호를 쓰므로 문서가 바뀌면 stale 이 된다. */
+export interface FormState {
+  status: 'idle' | 'running' | 'done';
+  analysis: FormAnalysis | null;
+  /** 분석한 뒤(또는 분석하는 도중) 문서가 바뀌어 문단 번호가 어긋날 수 있다 */
+  stale: boolean;
+  error: string | null;
+}
+const FORM_IDLE: FormState = { status: 'idle', analysis: null, stale: false, error: null };
+
 interface EditorState {
   engine: EngineHandle | null;
   pages: PagesApi | null;
@@ -47,6 +57,9 @@ interface EditorState {
   flashTargets: HighlightTarget[];
   /** LaTeX 프로젝트에서 AI 에 보낼 범위 */
   texScope: TexScope;
+  form: FormState;
+  /** 문서가 바뀐 횟수(직접 편집·제안 적용·되돌리기). 양식 분석이 늦게 끝났을 때 그 사이 바뀌었는지 보는 데 쓴다. */
+  docRev: number;
 
   reset: () => void;
   setEngine: (e: EngineHandle | null) => void;
@@ -61,6 +74,10 @@ interface EditorState {
   setReference: (r: ReferenceDoc | null) => void;
   setConsistency: (r: ConsistencyResult | null) => void;
   setTexScope: (s: TexScope) => void;
+  /** 양식 분석을 돌린다. 이미 도는 중이거나 편집기가 지원하지 않으면 아무 일도 하지 않는다. */
+  runFormAnalysis: () => Promise<void>;
+  /** 문서가 바뀌었음을 알린다(편집기의 onDirty 와 제안 적용·되돌리기가 부른다). */
+  markDocChanged: () => void;
 
   addProposals: (ps: Proposal[]) => number;
   applyItem: (id: string) => Promise<void>;
@@ -155,7 +172,12 @@ const initial = {
   consistency: null,
   flashTargets: [] as HighlightTarget[],
   texScope: 'file' as TexScope,
+  form: FORM_IDLE,
+  docRev: 0,
 };
+
+// 양식 분석 호출 번호. 편집기가 바뀌거나 화면을 떠나면 올려서 늦게 온 결과를 버린다.
+let formSeq = 0;
 
 export const useEditor = create<EditorState>((set, get) => {
   const sync = () => {
@@ -169,9 +191,16 @@ export const useEditor = create<EditorState>((set, get) => {
   return {
     ...initial,
 
-    reset: () => set({ ...initial }),
+    reset: () => {
+      formSeq++;
+      set({ ...initial });
+    },
     setEngine: (engine) => {
-      set({ engine });
+      if (get().engine !== engine) {
+        // 다른 문서(편집기)로 옮겨 가면 이전 분석 결과와 도는 중인 분석을 버린다.
+        formSeq++;
+        set({ engine, form: FORM_IDLE, docRev: 0 });
+      } else set({ engine });
       sync();
     },
     setPages: (pages) => set({ pages }),
@@ -185,6 +214,31 @@ export const useEditor = create<EditorState>((set, get) => {
     setReference: (reference) => set({ reference }),
     setConsistency: (consistency) => set({ consistency }),
     setTexScope: (texScope) => set({ texScope }),
+
+    runFormAnalysis: async () => {
+      const engine = get().engine;
+      if (!engine?.analyzeForm || get().form.status === 'running') return;
+      const token = ++formSeq;
+      const startRev = get().docRev;
+      set((s) => ({ form: { ...s.form, status: 'running', error: null } }));
+      try {
+        const analysis = await engine.analyzeForm();
+        // 그 사이 다른 문서로 옮겼거나 화면을 떠났으면 버린다.
+        if (token !== formSeq || get().engine !== engine) return;
+        set((s) => ({ form: { status: 'done', analysis, stale: s.docRev !== startRev, error: null } }));
+      } catch (e) {
+        if (token !== formSeq || get().engine !== engine) return;
+        const message = e instanceof Error && e.message ? e.message : '양식을 분석하지 못했어요.';
+        set((s) => ({ form: { ...s.form, status: s.form.analysis ? 'done' : 'idle', error: message } }));
+        toast('양식을 분석하지 못했어요. 다시 시도해 주세요.', 'error');
+      }
+    },
+
+    markDocChanged: () =>
+      set((s) => ({
+        docRev: s.docRev + 1,
+        form: s.form.status === 'done' && !s.form.stale ? { ...s.form, stale: true } : s.form,
+      })),
 
     addProposals: (ps) => {
       let added = 0;
@@ -219,6 +273,7 @@ export const useEditor = create<EditorState>((set, get) => {
         if (r.ok) {
           set((st) => ({ items: rebaseGuards(st.items, id, item.proposal.ops, r.inverse) }));
           patch(id, { status: 'applied', inverse: r.inverse, message: null });
+          get().markDocChanged();
         } else patch(id, { status: r.reason === 'stale' ? 'stale' : 'failed', message: r.message });
         sync();
       }),
@@ -249,6 +304,7 @@ export const useEditor = create<EditorState>((set, get) => {
             return e && op.guard !== undefined ? { ...op, guard: e.post } : op;
           });
           patch(id, { status: 'pending', inverse: null, message: null, proposal: { ...item.proposal, ops } });
+          get().markDocChanged();
         } else patch(id, { message: '고친 뒤 문서가 바뀌어 되돌릴 수 없어요. 문서에서 직접 고쳐 주세요.' });
         sync();
       }),

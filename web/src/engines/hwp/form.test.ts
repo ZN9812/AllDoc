@@ -1,0 +1,253 @@
+// @vitest-environment node
+// 양식 분석(W1): 진짜 코어로 양식 모양의 문서를 만들어 내보냈다 다시 연 뒤, formFacts()(엔진이 읽은 사실)와 analyzeForm()(판단)을 함께 본다.
+import { describe, expect, it } from 'vitest';
+import type { HwpDocument } from '@rhwp/core';
+import type { FormAnalysis, FormField } from '@alldoc/shared';
+import { analyzeForm } from '../../forms/analyze';
+import { openSample, openTableSample, type TableSampleSpec } from './testing';
+
+/** 새로 만든 표 칸은 높이가 1mm 로 적혀 꾸밈 칸처럼 보이므로, 한컴오피스가 저장한 양식처럼 한 줄 높이(약 6mm)를 적어 둔다. */
+const ROW_HEIGHT = 1700;
+
+/** 바깥 표의 자리: 놓인 본문 문단과 그 문단 안 컨트롤 번호(첫 문단에는 구역 설정 컨트롤이 앞에 있다) */
+interface TableAt {
+  host: number;
+  control: number;
+}
+
+function findTable(d: HwpDocument): TableAt {
+  for (let host = 0; host < d.getParagraphCount(0); host++) {
+    for (let control = 0; control < 4; control++) {
+      try {
+        JSON.parse(d.getTableDimensions(0, host, control));
+        return { host, control };
+      } catch {
+        // 표가 아닌 컨트롤
+      }
+    }
+  }
+  throw new Error('표를 찾지 못했다');
+}
+
+function setCell(d: HwpDocument, t: TableAt, cell: number, props: Record<string, unknown>): void {
+  const w = (JSON.parse(d.getCellProperties(0, t.host, t.control, cell)) as { width: number }).width;
+  d.setCellProperties(0, t.host, t.control, cell, JSON.stringify({ width: w, height: ROW_HEIGHT, ...props }));
+}
+
+/** 칸 글 전체에 글자 모양을 입힌다(셀 번호는 병합 전 행 × 열 수 + 열). */
+function paintCell(d: HwpDocument, t: TableAt, cell: number, props: Record<string, unknown>): void {
+  const len = d.getCellParagraphLength(0, t.host, t.control, cell, 0);
+  if (len > 0) d.applyCharFormatInCell(0, t.host, t.control, cell, 0, 0, len, JSON.stringify(props));
+}
+
+/** 표 하나짜리 양식을 만든다. 칸 높이를 적은 뒤, 내보내기 전에 tweak 를 부른다. */
+function openForm(spec: TableSampleSpec, tweak?: (d: HwpDocument, t: TableAt, cols: number) => void) {
+  const cols = Math.max(...spec.cells.map((r) => r.length));
+  const opened = openTableSample(spec, 'hwp', (d) => {
+    const t = findTable(d);
+    for (let i = 0; i < spec.cells.length * cols; i++) setCell(d, t, i, {});
+    tweak?.(d, t, cols);
+  });
+  return { ...opened, result: analyzeForm(opened.model.formFacts()) };
+}
+
+const byCell = (a: FormAnalysis, row: number, col: number, depth = 1): FormField | undefined =>
+  a.fields.find((f) => f.cell?.row === row && f.cell.col === col && f.cell.depth === depth);
+
+describe('양식 분석 — 엔진이 읽는 사실', () => {
+  it('코어로 입힌 글자색·기울임과 칸 배경색·병합을 다시 연 문서에서 읽는다', () => {
+    const { model } = openForm({ cells: [['이름', 'OO기술'], ['', '']] }, (d, t, cols) => {
+      paintCell(d, t, 1, { textColor: '#001aff', italic: true });
+      setCell(d, t, 0, { fillType: 'solid', fillColor: '#d8d8d8' });
+      d.mergeTableCells(0, t.host, t.control, 1, 0, 1, cols - 1);
+    });
+    const facts = model.formFacts();
+    const example = facts.paragraphs.find((p) => p.text === 'OO기술');
+    expect(example?.runs).toEqual([{ start: 0, end: 4, color: '#001aff', italic: true, bold: false }]);
+    expect(example?.cell).toMatchObject({ table: 1, row: 1, col: 2, depth: 1 });
+    const table = facts.tables[0];
+    expect(table).toMatchObject({ number: 1, depth: 1, rows: 2, cols: 2 });
+    expect(table?.cells[0]?.fill).toBe('#d8d8d8');
+    expect(table?.cells.find((c) => c.row === 1)).toMatchObject({ col: 0, colSpan: 2 });
+  });
+
+  it('빈 문단도 문단 칸 번호를 가지며, 요약(summarize)과 같은 번호를 쓴다', () => {
+    const { model } = openSample(['첫 줄', '', '셋째 줄']);
+    const facts = model.formFacts();
+    expect(facts.paragraphs.map((p) => [p.index, p.text])).toEqual([
+      [0, '첫 줄'],
+      [1, ''],
+      [2, '셋째 줄'],
+    ]);
+    const summary = model.summarize();
+    for (const p of summary.paragraphs) expect(facts.paragraphs[p.index]?.text).toBe(p.text);
+  });
+
+  it('분석은 문서를 바꾸지 않는다', () => {
+    const { model } = openForm({ before: ['□ 일반 현황'], cells: [['성명', ''], ['연락처', '']] });
+    const before = JSON.stringify(model.summarize());
+    model.formFacts();
+    model.formFacts();
+    expect(JSON.stringify(model.summarize())).toBe(before);
+  });
+});
+
+describe('양식 분석 — 채울 곳 네 갈래', () => {
+  it('이름이 붙은 빈 칸은 empty, 이름 칸·글이 든 칸은 채울 곳이 아니다', () => {
+    const { result } = openForm({ cells: [['성명', '', '연락처', ''], ['주소', '서울시', '비고', '']] });
+    expect(result.fields.map((f) => [f.kind, f.label, f.cell?.row, f.cell?.col])).toEqual([
+      ['empty', '성명', 1, 2],
+      ['empty', '연락처', 1, 4],
+      ['empty', '비고', 2, 4],
+    ]);
+  });
+
+  it('파랑 계열 세 가지(#0000ff·#3366ff·#0070c0)로 쓴 글은 example, 빨강·검정 글은 아니다', () => {
+    const { result } = openForm({ cells: [['가', '예시 하나', '나', '예시 둘'], ['다', '예시 셋', '라', '빨간 글']] }, (d, t) => {
+      paintCell(d, t, 1, { textColor: '#0000ff' });
+      paintCell(d, t, 3, { textColor: '#3366ff' });
+      paintCell(d, t, 5, { textColor: '#0070c0' });
+      paintCell(d, t, 7, { textColor: '#ff0000' });
+    });
+    expect(result.fields.map((f) => [f.kind, f.label, f.current])).toEqual([
+      ['example', '가', '예시 하나'],
+      ['example', '나', '예시 둘'],
+      ['example', '다', '예시 셋'],
+    ]);
+  });
+
+  it('검정 글이라도 예시 모양(00.00, 0000원, ○○, 줄임표)이 대부분이면 example 이다', () => {
+    const { result } = openForm({ cells: [['기간', '00.00 ~ 00.00'], ['금액', '0000원'], ['기관', '○○기관'], ['비고', '…'], ['실적', '3건'], ['연도', '2000']] });
+    expect(result.fields.map((f) => [f.kind, f.label])).toEqual([
+      ['example', '기간'],
+      ['example', '금액'],
+      ['example', '기관'],
+      ['example', '비고'],
+    ]);
+  });
+
+  it('글머리 기호만 있는 본문 줄은 bullet, 그 앞의 ※ 안내는 작성요령으로 이어 붙는다', () => {
+    const { model } = openSample(['1. 문제 인식', '※ 개발 배경과 필요성을 적는다', '◦ ', '  - ', '보통 문장입니다.']);
+    const result = analyzeForm(model.formFacts());
+    expect(result.fields.map((f) => [f.kind, f.current, f.section, f.paragraphs])).toEqual([
+      ['bullet', '◦', '1. 문제 인식', [2]],
+      ['bullet', '-', '1. 문제 인식', [3]],
+    ]);
+    expect(result.guides).toEqual([{ id: 'g1', text: '※ 개발 배경과 필요성을 적는다', paragraphs: [1], section: '1. 문제 인식' }]);
+    expect(result.fields.every((f) => f.guides.includes('g1'))).toBe(true);
+  });
+
+  it('이름이 사진·이미지를 말하는 빈 칸은 image 다', () => {
+    const { result } = openForm({ cells: [['제품 이미지', ''], ['제품명', '']] });
+    expect(result.fields.map((f) => [f.kind, f.label])).toEqual([
+      ['image', '제품 이미지'],
+      ['empty', '제품명'],
+    ]);
+  });
+});
+
+describe('양식 분석 — 표 구조', () => {
+  it('병합된 행 이름은 아래 행의 칸에도 붙고, 열 이름과 " · " 로 잇는다', () => {
+    const { result } = openForm({ cells: [['구분', '2025년', '2026년'], ['매출', '', ''], ['', '', '']] }, (d, t) => {
+      d.mergeTableCells(0, t.host, t.control, 1, 0, 2, 0);
+    });
+    expect(result.fields.map((f) => [f.label, f.cell?.row, f.cell?.col])).toEqual([
+      ['매출 · 2025년', 2, 2],
+      ['매출 · 2026년', 2, 3],
+      ['매출 · 2025년', 3, 2],
+      ['매출 · 2026년', 3, 3],
+    ]);
+  });
+
+  it('이름 칸 없이 같은 모양으로 되풀이되는 행에는 표·행 번호를 붙인다', () => {
+    const { result } = openForm({ cells: [['순번', '추진 내용', '추진 기간'], ['1', '시제품 개발', '00.00 ~ 00.00'], ['…', '', '']] }, (d, t) => {
+      paintCell(d, t, 3, { textColor: '#0000ff' });
+      paintCell(d, t, 4, { textColor: '#0000ff' });
+      paintCell(d, t, 5, { textColor: '#0000ff' });
+    });
+    expect(result.fields.map((f) => [f.kind, f.label, f.row])).toEqual([
+      ['example', '순번', { table: 1, row: 2 }],
+      ['example', '추진 내용', { table: 1, row: 2 }],
+      ['example', '추진 기간', { table: 1, row: 2 }],
+      ['example', '순번', { table: 1, row: 3 }],
+      ['empty', '추진 내용', { table: 1, row: 3 }],
+      ['empty', '추진 기간', { table: 1, row: 3 }],
+    ]);
+  });
+
+  it('표 안의 표에 있는 빈 칸도 이름과 함께 찾는다', () => {
+    const { result } = openForm({ before: ['□ 신청 내용'], cells: [['세부 내역'], ['']], nested: { at: [1, 0], cells: [['과제명', ''], ['기간', '']] } });
+    expect(result.fields.map((f) => [f.kind, f.label, f.cell?.depth])).toEqual([
+      ['empty', '과제명', 2],
+      ['empty', '기간', 2],
+    ]);
+    expect(byCell(result, 1, 2, 2)?.section).toBe('□ 신청 내용');
+  });
+
+  it('제목 막대 옆 좁은 빈 칸과 간격용 낮은 행은 채울 곳이 아니고, 간격 행 너머의 열 이름은 그대로 찾는다', () => {
+    const bar = openForm({ cells: [['', '일반 현황', '']] }, (d, t) => {
+      for (const i of [0, 2]) setCell(d, t, i, { width: 800 });
+    });
+    expect(bar.result.fields).toEqual([]);
+
+    const spacer = openForm({ cells: [['성명', '소속'], ['', ''], ['', '']] }, (d, t) => {
+      for (const i of [2, 3]) setCell(d, t, i, { height: 400 });
+    });
+    expect(spacer.result.fields.map((f) => [f.label, f.cell?.row])).toEqual([
+      ['성명', 3],
+      ['소속', 3],
+    ]);
+  });
+
+  it('이름을 찾지 못한 빈 칸은 세지 않는다(지어내지 않는다)', () => {
+    const { result } = openForm({ cells: [['', ''], ['', '']] });
+    expect(result.fields).toEqual([]);
+  });
+
+  it('칸 안의 작성요령이 사진을 넣으라고 하면 그 칸은 image 이고 작성요령이 연결된다', () => {
+    const { result } = openForm({ cells: [['구성도', '※ 시스템 구성 사진을 넣는다']] }, (d, t) => {
+      d.splitParagraphInCell(0, t.host, t.control, 1, 0, d.getCellParagraphLength(0, t.host, t.control, 1, 0));
+    });
+    expect(result.guides.map((g) => [g.id, g.text])).toEqual([['g1', '※ 시스템 구성 사진을 넣는다']]);
+    expect(result.fields.map((f) => [f.kind, f.label, f.guides])).toEqual([['image', '구성도', ['g1']]]);
+  });
+
+  it('목차 표는 통째로 건너뛴다', () => {
+    const { result } = openForm({ cells: [['목 차'], ['1. 일반 현황'], [''], ['2. 사업 계획'], ['']] });
+    expect(result.fields).toEqual([]);
+  });
+
+  it('"목차"가 항목 이름일 뿐인 표는 건너뛰지 않는다(논문 목차를 적는 칸 등)', () => {
+    const { result } = openForm({ cells: [['과제명', ''], ['논문 목차', ''], ['연구 기간', '']] });
+    expect(result.fields.map((f) => f.label)).toEqual(['과제명', '논문 목차', '연구 기간']);
+  });
+
+  it('보통 문서(글과 숫자 표)에서는 채울 곳을 거의 찾지 않는다', () => {
+    const { result } = openForm(
+      {
+        before: ['연간 실적 보고', '올해 매출은 지난해보다 늘었다.'],
+        cells: [['연도', '매출', '이익', '비고'], ['2024', '120', '12', ''], ['2025', '150', '15', ''], ['합계', '270', '27', '']],
+        after: ['다음 해 계획은 별도 문서로 정리한다.'],
+      },
+    );
+    expect(result.fields).toEqual([]);
+    expect(result.rules).toEqual([]);
+  });
+});
+
+describe('양식 분석 — 규격 읽기', () => {
+  it('작성요령 문장에서 쪽수·금액·글자 수 기준을 읽는다', () => {
+    const { model } = openSample([
+      '※ 본문은 목차(1페이지)를 제외하고 10페이지 이내로 작성',
+      '※ 사업비는 20백만원 내외로 작성',
+      '※ 요약은 500자 이내로 작성',
+      '일반 문장에 적힌 3페이지는 규격이 아니다',
+    ]);
+    const result = analyzeForm(model.formFacts());
+    expect(result.rules.map((r) => [r.id, r.kind, r.limit, r.paragraphs])).toEqual([
+      ['r1', 'pages', { max: 10, unit: 'page' }, [0]],
+      ['r2', 'amount', { about: 20_000_000, unit: 'won' }, [1]],
+      ['r3', 'chars', { max: 500, unit: 'char' }, [2]],
+    ]);
+  });
+});

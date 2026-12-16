@@ -1,0 +1,181 @@
+import { expect, test, type Page } from '@playwright/test';
+import { askAi, downloadAs, loginAs, openFile, textFile } from './helpers';
+import { FORM_SAMPLE, makeHwp, makeHwpForm, readHwpCells } from './hwp-fixtures';
+
+// 양식 탭(docs/WORKFLOW.md W1): 채울 곳·작성요령·규격 분석. 시험 문서는 코어로 직접 만든 것이며(e2e/hwp-fixtures.ts 의 makeHwpForm),
+// 이용 조건을 모르는 실제 양식 파일(.cache/forms)은 쓰지 않는다.
+
+const studio = (page: Page) => {
+  const frame = page.frames().find((f) => f.url().includes('rhwp-studio'));
+  if (!frame) throw new Error('한글 편집기 화면을 찾지 못했어요');
+  return frame;
+};
+const editorState = (page: Page) =>
+  studio(page).evaluate(() => {
+    const c = (window as unknown as { rhwpStudio: { automation: { getContext(): { inTable: boolean; hasSelection: boolean } } } }).rhwpStudio.automation.getContext();
+    return { inTable: c.inTable, hasSelection: c.hasSelection };
+  });
+const selectedText = (page: Page): Promise<string> =>
+  studio(page).evaluate(
+    () =>
+      new Promise<string>((resolve) => {
+        document.addEventListener('copy', (e) => resolve(e.clipboardData?.getData('text/plain') ?? ''), { once: true });
+        document.execCommand('copy');
+        setTimeout(() => resolve('(응답 없음)'), 3000);
+      }),
+  );
+
+const openFormTab = async (page: Page): Promise<void> => {
+  await page.getByRole('tab', { name: '양식' }).click();
+  await expect(page.getByTestId('form-pane')).toBeVisible();
+};
+const analyze = async (page: Page): Promise<void> => {
+  await page.getByTestId('form-analyze').click();
+  await expect(page.getByTestId('form-fields')).toBeVisible({ timeout: 30_000 });
+};
+const fieldByLabel = (page: Page, label: string) => page.getByTestId('form-field').filter({ has: page.locator('b', { hasText: new RegExp(`^${label}$`) }) });
+
+test.describe('양식 탭(한글)', () => {
+  test('양식 분석을 누르기 전에는 결과가 없고, 누르면 채울 곳·작성요령·규격이 나온다', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await expect(page.getByTestId('form-analyze')).toBeEnabled();
+    await expect(page.getByTestId('form-summary')).toHaveCount(0);
+    await expect(page.getByTestId('form-field')).toHaveCount(0);
+    await expect(page.getByTestId('form-guide')).toHaveCount(0);
+    await expect(page.getByTestId('form-rule')).toHaveCount(0);
+    await page.screenshot({ path: shot('01-before-analyze.png') });
+
+    await analyze(page);
+    // 채울 곳 4: 빈 칸 둘(성명·연락처), 예시 하나(소속), 글머리 줄 하나
+    await expect(page.getByTestId('form-count-fields')).toHaveText('4');
+    await expect(page.getByTestId('form-count-guides')).toHaveText('1');
+    await expect(page.getByTestId('form-count-rules')).toHaveText('1');
+    await expect(page.getByTestId('form-count-pages')).toHaveText('1');
+
+    await expect(page.getByTestId('form-field')).toHaveCount(4);
+    await expect(fieldByLabel(page, '성명')).toHaveAttribute('data-kind', 'empty');
+    await expect(fieldByLabel(page, '연락처')).toHaveAttribute('data-kind', 'empty');
+    await expect(fieldByLabel(page, '소속')).toHaveAttribute('data-kind', 'example');
+    await expect(fieldByLabel(page, '소속')).toContainText(FORM_SAMPLE.example);
+    await expect(page.getByTestId('form-field').and(page.locator('[data-kind=bullet]'))).toHaveCount(1);
+
+    // 큰 제목별로 묶인다
+    await expect(page.getByTestId('form-section').filter({ hasText: '1. 일반 현황' })).toContainText('성명');
+    await expect(page.getByTestId('form-section').filter({ hasText: '2. 사업 내용' })).toContainText('글머리 줄');
+
+    await expect(page.getByTestId('form-guide')).toHaveText(new RegExp(FORM_SAMPLE.guide.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    const rule = page.getByTestId('form-rule');
+    await expect(rule).toHaveCount(1);
+    await expect(rule).toHaveAttribute('data-kind', 'pages');
+    await expect(rule).toContainText('최대 10쪽');
+    await expect(rule).toContainText('지금 1쪽');
+    await expect(page.getByTestId('form-caveat')).toBeVisible();
+    await page.screenshot({ path: shot('02-after-analyze.png') });
+  });
+
+  test('분석만 했을 때는 "문서가 바뀌었어요" 안내가 뜨지 않는다(몇 초 기다려도)', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    await page.waitForTimeout(6000); // 편집기 상태를 주기적으로 확인하는 간격보다 길게
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    await expect(page.getByText('분석한 뒤 문서가 바뀌었어요')).toHaveCount(0);
+    // 다시 분석해도 마찬가지
+    await page.getByTestId('form-reanalyze').click();
+    await expect(page.getByTestId('form-count-fields')).toHaveText('4');
+    await page.waitForTimeout(3000);
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+  });
+
+  // 캐럿이 어느 칸에 있는지는 편집기가 공개하지 않으므로, 항목을 누른 뒤 글을 써서 어느 칸에 들어갔는지 내려받은 파일로 확인한다.
+  // (글을 쓰면 문서가 바뀌어 항목이 막히므로 칸마다 새 문서로 한다.)
+  const BASE = ['성명', '소속', 'OO기술', '연락처'];
+  const CASES = [
+    { label: '성명', kind: '빈 칸', after: ['성명', 'ZZ', '소속', 'OO기술', '연락처'] },
+    { label: '연락처', kind: '빈 칸', after: [...BASE, 'ZZ'] },
+    { label: '소속', kind: '예시 칸(캐럿은 글 맨 앞)', after: ['성명', '소속', 'ZZOO기술', '연락처'] },
+  ];
+  for (const c of CASES) {
+    test(`항목을 누르면 편집기 캐럿이 그 칸으로 간다: ${c.label} ${c.kind}`, async ({ page }) => {
+      await openFile(page, makeHwpForm());
+      await openFormTab(page);
+      await analyze(page);
+      expect(await editorState(page)).toEqual({ inTable: false, hasSelection: false });
+      await fieldByLabel(page, c.label).click();
+      await expect.poll(() => editorState(page), { timeout: 15_000 }).toMatchObject({ inTable: true });
+      await page.screenshot({ path: shot(`03-caret-${c.label}.png`) });
+      await page.waitForTimeout(500);
+      await page.keyboard.type('ZZ');
+      const file = await downloadAs(page, /^HWP로 내려받기/);
+      expect(readHwpCells(file.bytes)).toEqual(c.after);
+    });
+  }
+
+  test('분석한 뒤 문서를 고치면 다시 분석하라는 안내가 뜨고 항목 누르기가 막히며, 다시 분석하면 풀린다', async ({ page }) => {
+    await loginAs(page);
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    await expect(page.getByTestId('form-field').first()).toBeEnabled();
+
+    // AI 제안을 적용해 문서를 고친다(몇일 -> 며칠).
+    await askAi(page, '맞춤법');
+    await page.getByRole('button', { name: '변경 내역 보기' }).click();
+    await page.getByRole('button', { name: '전체 적용' }).click();
+    await expect(page.locator('.toast').last()).toContainText('적용했어요');
+
+    await page.getByRole('tab', { name: '양식' }).click();
+    await expect(page.getByTestId('form-stale')).toBeVisible();
+    await expect(page.getByTestId('form-stale')).toContainText('분석한 뒤 문서가 바뀌었어요. 다시 분석해 주세요.');
+    for (const item of await page.getByTestId('form-field').all()) await expect(item).toBeDisabled();
+    await expect(page.getByTestId('form-guide')).toBeDisabled();
+    await expect(page.getByTestId('form-rule')).toBeDisabled();
+    await page.screenshot({ path: shot('04-stale.png') });
+
+    await page.getByTestId('form-stale').getByTestId('form-reanalyze').click();
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    await expect(page.getByTestId('form-count-fields')).toHaveText('4');
+    for (const item of await page.getByTestId('form-field').all()) await expect(item).toBeEnabled();
+    await expect(page.getByTestId('form-rule')).toBeEnabled();
+  });
+
+  test('편집기에서 직접 글을 고쳐도 안내가 뜬다', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    await fieldByLabel(page, '성명').click();
+    await expect.poll(() => editorState(page), { timeout: 15_000 }).toMatchObject({ inTable: true });
+    await page.keyboard.type('홍');
+    await expect(page.getByTestId('form-stale')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('form-field').first()).toBeDisabled();
+  });
+
+  test('양식이 아닌 보통 한글 문서는 "채울 곳을 찾지 못했어요" 안내가 나온다', async ({ page }) => {
+    await openFile(page, makeHwp());
+    await openFormTab(page);
+    await analyzeOnly(page);
+    await expect(page.getByTestId('form-none')).toContainText('채울 곳을 찾지 못했어요');
+    await expect(page.getByTestId('form-count-fields')).toHaveText('0');
+    await expect(page.getByTestId('form-field')).toHaveCount(0);
+    await page.screenshot({ path: shot('05-not-a-form.png') });
+  });
+
+  test('TXT 문서에는 양식 탭이 없다', async ({ page }) => {
+    await openFile(page, textFile('메모.txt', '내용'));
+    await expect(page.getByRole('tab', { name: 'AI 대화' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '양식' })).toHaveCount(0);
+    await expect(page.getByRole('tab')).toHaveCount(3);
+  });
+});
+
+async function analyzeOnly(page: Page): Promise<void> {
+  await page.getByTestId('form-analyze').click();
+  await expect(page.getByTestId('form-summary')).toBeVisible({ timeout: 30_000 });
+}
+
+/** 눈으로 볼 화면 캡처는 Playwright 결과 폴더(test-results)에 둔다 */
+function shot(name: string): string {
+  return test.info().outputPath(name);
+}

@@ -19,9 +19,13 @@
   gap: 2px;
   padding: 0 8px;
   border-bottom: 1px solid var(--line);
+  /* 탭이 넷이 되어도 좁은 폭에서 밀려 나가지 않게 가로로 밀어 볼 수 있다 */
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .tab {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -278,6 +282,163 @@
 .res .ok i {
   background: transparent;
   border: 1px solid var(--muted);
+}
+
+/* 양식 탭 */
+.fm-intro {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.fm-stale {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.fm-sum {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.fm-sum li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--chrome);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.fm-sum b {
+  font-size: 18px;
+  color: var(--ink);
+}
+
+.fm-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fm-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fm-sec h4 {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.fm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fm-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--chrome);
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+}
+
+.fm-item:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.fm-item small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fm-top,
+.fm-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.fm-top b {
+  overflow-wrap: anywhere;
+}
+
+.fm-unnamed {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.fm-kind {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.fm-cur,
+.fm-text {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fm-cur {
+  color: var(--muted);
+}
+
+.fm-row {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0 0 0 0;
+}
+
+.fm-row > summary {
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fm-row > summary small {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.fm-row .fm-list {
+  padding: 0 8px 8px;
 }
 
 /* 변경 내역 */
