@@ -57,3 +57,28 @@ describe('규격 읽기 — 조건을 말하는 금액', () => {
     expect(read('※ 사업비는 500만원 이하로 작성')).toEqual([['amount', { max: 5_000_000, unit: 'won' }]]);
   });
 });
+
+describe('규격 읽기 — 매수와 벌칙', () => {
+  it('"1매(Page)로 작성"은 최대 1쪽, "1매로 하되 … 2매까지 가능"은 최대 2쪽이다', () => {
+    expect(read('※ 반드시 1매(Page)로 작성')).toEqual([['pages', { max: 1, unit: 'page' }]]);
+    expect(read('※ 가급적 1매로 하되, 내용에 따라 2매까지 가능')).toEqual([['pages', { max: 2, unit: 'page' }]]);
+    expect(read('※ 계획서는 10쪽으로 작성')).toEqual([['pages', { max: 10, unit: 'page' }]]);
+  });
+
+  it('사진·첨부물·신청서 부수의 장수는 쪽수가 아니다', () => {
+    expect(read('※ 현장 사진은 2매 이내로 작성하여 첨부')).toEqual([]);
+    expect(read('※ 신청서 2매를 작성하여 제출')).toEqual([]);
+    expect(read('※ 영수증 사본은 3매 이내로 작성')).toEqual([]);
+  });
+
+  it('제출하라는 말이 함께 있어도 글의 분량은 쪽수로 읽는다', () => {
+    expect(read('※ 사업계획서는 A4 5매 이내로 작성하여 제출')).toEqual([['pages', { max: 5, unit: 'page' }]]);
+    expect(read('※ 신청서는 2매 이내로 작성')).toEqual([['pages', { max: 2, unit: 'page' }]]);
+  });
+
+  it('벌칙 조문의 벌금·과태료 금액은 금액 규격이 아니다', () => {
+    expect(read('제37조(벌칙) 다음 각 호의 어느 하나에 해당하는 자는 10년 이하의 징역 또는 1억원 이하의 벌금에 처한다.', false)).toEqual([]);
+    expect(read('※ 위반하면 500만원 이하의 과태료를 부과한다')).not.toContainEqual(['amount', expect.anything()]);
+    expect(read('※ 사업비는 500만원 이하로 작성')).toEqual([['amount', { max: 5_000_000, unit: 'won' }]]);
+  });
+});

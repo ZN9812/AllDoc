@@ -67,8 +67,8 @@ export function cleanLabel(s: string): string {
   return t;
 }
 
-/** 작성요령이 시작되는 표시(※, ☞). */
-export const GUIDE_START = /^\s*[※☞]/u;
+/** 작성요령이 시작되는 표시(※, ☞). 괄호 안에서 ※ 로 시작하는 글("(※ 해당되는 분야에 ■ 체크)")도 작성요령이다. */
+export const GUIDE_START = /^\s*[(（]?\s*[※☞]/u;
 /** 작성요령의 덧붙임 줄로 흔히 쓰는 표시(*, -, ·). 색 글씨이고 작성요령 바로 뒤에 올 때만 작성요령으로 본다. */
 export const GUIDE_CONTINUE = /^\s*[*＊\-–·•◦○]/u;
 
@@ -134,6 +134,70 @@ export function isGrayPlaceholder(text: string): boolean {
   return /^[○●◎◯✓✔√∨vV]$/u.test(t);
 }
 
+/**
+ * 가린 글자(보기 값 속 이름·숫자를 가린 자리): ○○·△△·□□, 영문 OO·XX, 0 을 이어 쓴 숫자("00구", "000-0000", 띄워 쓴 "0 0 비").
+ * 숫자 속의 0("2000", "3,000,000", "0.00", "1:00")은 세지 않는다.
+ */
+const MASK = /[○◯△□]{2,}|(?<![A-Za-z\d])(?:O{2,}|[Xx]{2,})(?![a-z\d])|(?<![\d,.:])0{2,}(?![\d,.:])|(?<![\d,.:])0(?: 0)+(?= ?[가-힣])/gu;
+
+/** 가린 글자 묶음의 수와, 글자(공백 제외) 중 가린 글자가 차지하는 비율 */
+export function masks(text: string): { count: number; share: number } {
+  const all = text.replace(/\s/gu, '').length;
+  let count = 0;
+  let hit = 0;
+  for (const m of text.matchAll(MASK)) {
+    count++;
+    hit += m[0].replace(/\s/gu, '').length;
+  }
+  return { count, share: all === 0 ? 0 : hit / all };
+}
+
+/** 문장으로 끝나는 글인가("… 밝혀야 한다.", "… 바랍니다.") */
+export const isSentence = (text: string): boolean => SENTENCE_END.test(squash(text));
+
+/** 띄워 쓴 동그라미 셋 이상("○ ○ ○", "○  ○  ○  단 체 장"): 이름을 가린 자리 */
+export const isSpacedCircles = (text: string): boolean => /(?:^|\s)[○◯](?:[^\S\n]{1,4}[○◯]){2,}(?=\s|$)/u.test(text);
+
+/** 글머리(기호·PUA 글리프) 뒤 "(예)", "(예시)"로 시작하는 줄: 보기로 적어 둔 줄 */
+export const isExampleLine = (text: string): boolean => /^[\s\p{Co}\p{S}\p{P}ㅇo]*?[(（]\s*예\s*(?:시)?\s*[)）]\s*\S/u.test(text);
+
+/** 줄 앞의 번호·글머리("2.", "□", "❍", "○", "-", PUA 글리프) */
+const LEAD = /^[\s\p{Co}]*(?:(?:[(（]?(?:\d{1,2}|[가-하])[.)）]|[①-⑳]|ㅇ(?=\s)|[^\p{L}\p{N}\s(（])[\s\p{Co}]*)?/u;
+
+/**
+ * 쌍점 바로 뒤에서 끝나는 짧은 이름 줄("생년월일 :", "□ 사 업 명 :", "  ❍ 사업기간 :")이면 그 이름을, 아니면 null.
+ * 이름은 번호·글머리를 뺀 글이 20자 이하이고 문장으로 끝나지 않아야 한다("다음과 같습니다:"는 이름이 아니다).
+ */
+export function colonName(text: string): string | null {
+  const t = squash(text);
+  if (!/[:：]$/u.test(t)) return null;
+  const name = squash(t.replace(LEAD, '').replace(/[:：]$/u, ''));
+  if (name === '' || name.length > 20 || /[:：]/u.test(name) || SENTENCE_END.test(name) || /[.!?]$/u.test(name)) return null;
+  return /[가-힣A-Za-z]/u.test(name) ? name : null;
+}
+
+/** 서명 줄: 띄워 둔 자리 뒤에 "(서명)", "(인)", "(인 또는 서명)", "(직인)" 등으로 끝나는 줄("단체명      대표      (서명)") */
+export const isSignatureLine = (text: string): boolean =>
+  /[가-힣]/u.test(text) && /\S[^\S\n]{3,}[(（]\s*(?:서명|인|날인|직인|실인|인\s*또는\s*서명|서명\s*또는\s*인)\s*[)）]\s*$/u.test(text);
+
+/** 월·일 자리를 비우거나 0 으로 둔 날짜("2026.   00.   00.", "2026.    .    .", "2026.   .   . ~ 2026.   .   .") */
+const DATE_SLOT = /(?<!\d)(?:19|20)\d{2}\s*\.(?:[ \t]{2,}|[ \t]*00?[ \t]*)\.(?:[ \t]{2,}|[ \t]*00?[ \t]*)(?:\.|$)/u;
+
+/**
+ * 이름(검정)·쌍점·글머리 뒤에 회색 값이 오는 줄인가("2. 교부신청액 : <회색>금4,000,000원", "○ <회색>…기여").
+ * 회색이 아닌 앞부분은 번호·글머리 기호뿐이거나 쌍점으로 끝나는 짧은 이름이어야 하고, 그 뒤 글자는 거의 모두 회색이어야 한다.
+ */
+export function isGrayValueLine(p: Pick<FormParagraph, 'text' | 'runs'>): boolean {
+  const first = p.runs.findIndex((r) => isGray(r.color) && p.text.slice(r.start, r.end).trim() !== '');
+  if (first <= 0) return false; // 앞부분이 없거나(모두 회색) 회색 글자가 없다
+  const start = (p.runs[first] as FormRun).start;
+  const head = p.text.slice(0, start);
+  const rest = { text: p.text, runs: p.runs.slice(first) };
+  if (head.trim() === '' || colorShare(rest, (r) => isGray(r.color)) < 0.9 || p.text.slice(start).replace(/\s/gu, '').length < 2) return false;
+  if (/^(?:[\s\p{Co}\p{S}\p{P}]|ㅇ(?=\s))+$/u.test(head) && !/[(（※]/u.test(head)) return true; // 글머리만
+  return colonName(head) !== null;
+}
+
 /** 날짜 모양 틀(YYYY, MM, DD, yy, mm, dd) */
 const DATE_MASK = /(?<![A-Za-z])(?:YYYY|YY|yyyy|yy|MM|mm|DD|dd)(?![A-Za-z])/gu;
 /** 값 자리 뒤에 붙는 단위 */
@@ -142,8 +206,8 @@ const UNIT = '(?:천원|만원|백만원|억원|원|%|명|개월|개|건|회|년
 const UNIT_GAP = new RegExp(`(?<![\\d.,\\s])\\s{2,}${UNIT}(?=$|[\\s,，)）.])`, 'u');
 /** 빈 괄호 자리("(   )", "(우:      )", "(역할:    )", "(  년  개월)"): 괄호 안에 숫자가 없고 공백이 둘 이상 이어진다. */
 const SLOT_PAREN = /[(（][^()（）\d]{0,12}?\s{2,}[^()（）\d]{0,12}?[)）]|[(（]\s+[)）]/u;
-/** 쌍점 뒤를 띄워 둔 자리("기관명:    (역할", "…기관명:      "). 쌍점 뒤 공백이 둘 이상이고 그 뒤가 끝이거나 괄호·쉼표다. */
-const COLON_GAP = /[:：]\s{2,}(?=$|[(（)）,，])/u;
+/** 쌍점 뒤를 띄워 둔 자리("기관명:    (역할", "…기관명:      ", "일시/장소 :      /"). 쌍점 뒤 공백이 둘 이상이고 그 뒤가 끝이거나 괄호·쉼표·빗금이다. */
+const COLON_GAP = /[:：]\s{2,}(?=$|[(（)）,，/])/u;
 /** 단위·기호만 있는 칸("%", "원", "@", "(우)"): 값을 그 앞에 적는다. 표 칸에서만 본다. */
 const UNIT_ONLY = /^(?:%|원|천원|만원|백만원|억원|@|[(（]\s*(?:우|〒)\s*[:：]?\s*[)）])$/u;
 
@@ -163,7 +227,7 @@ export function isFormatText(text: string): boolean {
   let mask = 0;
   for (const m of t.matchAll(DATE_MASK)) mask += m[0].length;
   if (mask > 0 && mask / all >= 0.4) return true;
-  return UNIT_GAP.test(t) || SLOT_PAREN.test(t) || COLON_GAP.test(t);
+  return UNIT_GAP.test(t) || SLOT_PAREN.test(t) || COLON_GAP.test(t) || DATE_SLOT.test(t);
 }
 
 /** 단위·기호만 있는 글인가("%", "원", "@", "(우)") */

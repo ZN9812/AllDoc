@@ -1,18 +1,30 @@
 // 양식 분석(docs/WORKFLOW.md W1): 엔진이 읽어 준 사실(FormFacts)만 보고 채울 곳·작성요령·규격을 찾는다. 문서를 바꾸지 않고, AI 도 부르지 않는다.
 //
 // 판단 규칙(특정 양식의 제목·문장·표 번호에 맞춘 규칙은 두지 않는다. 구조와 글 모양으로만 본다):
-// - 작성요령: ※·☞ 로 시작하는 문단. 그 바로 뒤에 같은 칸(또는 본문)에 이어지는 색 글씨 문단(*, - 로 시작하는 덧붙임 줄 등)은 같은 작성요령에 붙인다.
+// - 작성요령: ※·☞ 로 시작하는 문단(괄호 안에서 ※ 로 시작하는 "(※ 해당되는 분야에 ■ 체크)"도). 그 바로 뒤에 같은 칸(또는 본문)에 이어지는 색 글씨 문단(*, - 로 시작하는 덧붙임 줄 등)은 같은 작성요령에 붙인다.
 //   색 글씨이고 * 로 시작하는 문단도 작성요령이다. 파란 글씨라도 ※ 로 시작하면 예시가 아니라 작성요령이다.
 //   안내 상자(한 칸짜리 표이고 첫 줄이 •·※·☞ 로 시작하며 글만 든 표)의 줄은 모두 작성요령이다. 첫 줄과 같은 표시로 시작하는 줄마다 새 작성요령이고 나머지는 덧붙임 줄이다.
 //   작성요령 표("작성 요령·작성 방법·유의사항" 같은 짧은 제목 칸이 있고, 나머지 칸에는 글만 있으며 채울 빈 칸이 없는 표)의 글도 작성요령이다.
 //   첫 줄과 같은 번호 갈래("1.")로 시작하는 줄마다 새 작성요령이다. 작성요령 표·안내 상자 안의 칸·줄은 채울 곳으로 잡지 않는다.
 // - 예시 글: 표 칸에서는 글자의 절반 이상이 파랑 계열이거나, 예시 모양(OO, ○○, 00.00, 0000원, 20XX)이 글의 40% 이상인 문단,
-//   또는 회색 글씨로 쓴 자리 안내(괄호로 감싼 글, "… 기재"로 끝나는 글, ○·● 같은 표시 하나).
+//   또는 회색 글씨로 쓴 자리 안내(괄호로 감싼 글, "… 기재"로 끝나는 글, ○·● 같은 표시 하나. 표시 하나는 글머리가 아니다).
+//   회색 보기 값: 흰 칸에서 글자의 절반 이상이 회색인 문단은 값의 모양과 무관하게 예시다. 다만 그 칸의 행 이름이나 열 이름(왼쪽·위쪽으로 가며 빈 칸·다른 회색 칸·
+//   숫자뿐인 칸을 건너 처음 만나는 글 칸)이 회색이 아닌 짧은 글이어서 대비가 있을 때만이다. 문서 글씨가 모두 회색인 표는 이름도 회색이라 잡지 않고,
+//   배경색 있는 칸과 숫자 이름("1")만 옆에 있는 칸(큰 사진 상자 위의 회색 "사진설명")은 이름 칸으로 남는다.
+//   가린 글자가 글자의 4분의 1 이상인 칸 글("00구, 00구", "(00회관)", "0 0 비"), 띄워 쓴 동그라미("○ ○ ○")도 예시다.
 //   본문과 쪽을 감싼 큰 칸에서는 파랑 계열이면서 기울임이거나 예시 모양이 든 문단만(본문의 파란 제목을 예시로 보지 않으려고). "이곳에 … 넣으세요" 같은 자리 표시 문구도 예시다.
+//   여기에 더해 검정 이름·쌍점·글머리 뒤에 회색 값이 오는 줄("2. 교부신청액 : <회색>금4,000,000원", "○ <회색>…기여")과 그 바로 뒤에 이어지는 회색 줄,
+//   가린 글자 묶음이 둘 이상이고 문장으로 끝나지 않는 줄("담당자 김○○ 사무국장 이△△"), 띄워 쓴 동그라미 줄,
+//   제목 줄이나 다른 보기 줄 바로 뒤(또는 칸의 첫 줄)에서 글머리 뒤 "(예)"로 시작하는 줄. 검정으로 쓴 보통 예시 문장은 잡지 않는다.
 // - 형식(format): 날짜 틀(YYYY. MM. DD, yy.mm~yy.mm)이 글의 40% 이상인 글, 띄워 둔 값 자리가 있는 글(공백 뒤 단위 "    %", "총    천원",
 //   빈 괄호 "(   )", "(역할:    )", 쌍점 뒤 공백 "기관명:    (").  글자 사이를 벌려 쓴 이름("회     사     명")은 붙여서 본다(형식이 아니다).
 //   표 칸에서는 단위·기호만 있는 흰 칸("%", "원", "@", "(우)". 첫 행은 머리글일 수 있어 뺀다)과, 쌍점으로 끝나는데 오른쪽 칸이 없고 아래도 채울 칸이 아닌 칸.
+//   월·일 자리를 비우거나 0 으로 둔 날짜("2026.   00.   00.", "2026.    .    ."), 쌍점 뒤를 띄우고 빗금이 오는 자리("일시/장소 :      /"),
+//   띄워 둔 자리 뒤 "(서명)"·"(인)"·"(인 또는 서명)"·"(직인)"으로 끝나는 서명 줄("단체명      대표      (서명)").
 //   본문(과 쪽을 감싼 큰 칸)에서는 쌍점 뒤를 띄워 두고 끝나는 짧은 줄("가. 주관기관명: ").
+//   쌍점 바로 뒤에서 끝나는 짧은 이름 줄("생년월일 :", "□ 사 업 명 :")은 바로 앞이나 뒤(빈 줄 건너)가 다른 이름 줄·쌍점이 든 형식 줄이거나,
+//   바로 뒤가 같은 번호 갈래의 제목일 때만 형식 줄이다. 글·목록을 여는 쌍점 줄("신청 방법:" 다음 "- 온라인 접수", "다음과 같습니다:")은 아니다.
+//   표 칸에서도 같게 보되, 오른쪽에 빈 칸이 있으면(그 칸의 이름) 칸에 이미 형식 줄이 있을 때만 본다.
 // - 고르는 곳(check): 빈 대괄호("기초[  ] 응용[  ]"), 낱말 뒤 빈 괄호가 둘 이상("예(  ) 아니오(  )"), 낱말과 섞인 □ 가 둘 이상인 글.
 //   줄마다 "낱말(   )"인 칸은 칸 전체로 보아 고르는 칸이다.
 // - 쪽을 감싼 큰 칸: 한 열짜리 표에서 문단이 셋 이상이거나 안쪽 표가 든 칸. 그 안의 문단은 본문처럼 본다(제목·서술형 자리·형식 줄을 찾는다).
@@ -26,9 +38,11 @@
 // - 채울 곳 일곱 갈래:
 //   example 예시 글이 든 칸(또는 본문 줄) · bullet 글머리 기호만 있는 줄(" ◦ ", "  - ") · format 형식만 있는 칸·줄 · check 고르는 칸·줄 · narrative 서술형 자리 ·
 //   image 그림 자리(이름(괄호 속 덧말 제외)이나 칸 안 작성요령이 사진·이미지·그림을 말하고, 그림이 들어갈 만큼 넓은 빈 칸. 그림을 넣으라는 자리 표시 문구) · empty 이름이 붙은 빈 칸.
+//   작성요령만 든 흰 칸("※ … 기재")도 empty 이고 그 작성요령과 잇는다. 이름은 왼쪽, 또는 표 너비 전체를 덮지 않는 칸이면 위쪽에서 찾고, 없으면 세지 않는다
+//   (표 끝의 전체 너비 참고 줄). 안내 표·작성요령 표·한 칸짜리 표의 칸은 아니다.
 // - 채울 곳으로 세지 않는 것: 항목 이름 칸(검정 글씨의 짧은 글, 배경색이 있는 칸), 글이 이미 든 칸, 그림·양식 개체가 이미 든 칸,
 //   이름(행·열)을 찾지 못한 빈 칸(제목 막대 옆 빈 칸 등. 한 칸짜리 표는 예외), 목차·차례 표 전체(작성 뒤 지우고 내는 쪽),
-//   자료 표(자료 값 칸이 빈 칸보다 많은 표)의 빈 칸(다만 넓고 높은 큰 상자는 센다),
+//   자료 표(자료 값 칸이 빈 칸보다 많은 표. 예시 칸은 자료 값이 아니다)의 빈 칸(다만 넓고 높은 큰 상자는 센다),
 //   배경색이 있는 빈 칸(다만 행 이름과 열 이름이 모두 있고, 같은 열에 흰 바탕의 채울 칸이 있으면 센다: 총계·소계 행),
 //   아주 좁거나 낮은 빈 칸(간격용. 다만 행 이름과 열 이름이 모두 있고, 좁기만 하거나 낮기만 하며, 위의 열 머리글과 칸 경계가 같고,
 //   같은 행에 같은 높이의 그런 칸이 셋 이상 늘어서고 색칠된 칸(이미 그린 막대)이 섞이지 않은 일정표 칸은 센다. 좁고 낮은 칸은 꾸밈 격자다).
@@ -37,8 +51,11 @@
 //   첫 이름 칸 앞에 낀 짧은 글 칸("1단계", 연차 번호 "1")과 낱말이 든 형식 칸("1단계(yy~yy)")은 이름 칸에 닿으면 머리글의 한 단계로 넣는다
 //   (형식 칸이 출발 칸과 같은 모양의 "이름 | 값" 짝이면 값이라 넣지 않는다). 이름 칸 사이의 짧은 글은 바깥 이름 칸이 그보다 넓게 덮을 때만 넣는다
 //   ("주소 | 서울시 | 비고 | 빈 칸"의 "서울시"는 값이다). 위로 갈 때 더 넓은 윗칸은 양 끝이 아래 행의 칸 경계와 맞을 때만 묶음 머리글로 본다.
-//   행 이름이 있는 칸은 위로 가다 "사업명 | 빈 칸 | 빈 칸"처럼 행에 하나뿐이며 자기 오른쪽 칸을 가리키는 이름 칸이나, 고르는 칸을 만나면 멈춘다(열 머리글이 아니다).
-//   가는 길에 칸 경계가 맞지 않거나(나뉜 칸이 여럿), 자료 값 칸이나 그 밖의 칸을 만나면 멈춘다. 이름이 없고 윗행의 여러 짧은 글 칸이
+//   위로 가다 만난 "총계 | 5,500", "사업명 | 빈 칸"처럼 행에 하나뿐이며(묶음 이름은 빼고) 자기 오른쪽 칸을 가리키는 이름 칸은 열 머리글이 아니므로 건너뛰고,
+//   건너뛴 칸이 넓으면 출발 칸의 열을 따라 올라간다. 행 이름이 있는 칸은 고르는 칸을 만나면 멈춘다.
+//   가는 길에 칸 경계가 맞지 않거나(나뉜 칸이 여럿), 자료 값 칸이나 그 밖의 칸(예시 칸 포함)을 만나면 멈춘다. 작성요령은 이름에 넣지 않는다.
+//   표 너비 전체를 덮는 칸(표 제목·단위 줄)은, 출발 칸도 표 너비를 다 덮고 바로 위에서 처음 만났으며 행 이름이 없을 때만 머리글이다.
+//   쌍점이 든 형식 칸은 머리글이 아니다. 이름이 없고 윗행의 여러 짧은 글 칸이
 //   이 칸의 너비를 꼭 맞게 나눠 덮으면 그 글을 이어 이름으로 쓴다(큰 사진 상자 위의 "1 | 사진설명"). 없으면 빈 글.
 //   같은 표(표가 아니면 같은 큰 제목) 안에 이름이 같은 채울 곳이 둘 이상이면 same 에 몇 번째인지와 모두 몇 곳인지 적는다(되풀이 행은 행 번호가 있어 뺀다).
 // - 큰 제목(section): 본문 문단, 한 행짜리 표(제목 막대)의 칸, 쪽을 감싼 큰 칸에 든 "1. …", "□ …", "Ⅱ. …" 모양의 짧은 글.
@@ -60,8 +77,15 @@ import {
   IMAGE_WORDS,
   INSERT_WORDS,
   isBlue,
+  colonName,
   isBulletOnly,
   isCheckText,
+  isExampleLine,
+  isGrayValueLine,
+  isSignatureLine,
+  isSentence,
+  isSpacedCircles,
+  masks,
   isColored,
   isFormatText,
   isFormMark,
@@ -118,6 +142,8 @@ interface CellInfo {
   short: boolean;
   /** 이 칸의 글(이름으로 쓸 때) */
   text: string;
+  /** 작성요령만 든 칸(채울 곳 후보지만 이름이 있어야 센다) */
+  guideOnly: boolean;
 }
 
 const isWhite = (fill: string | undefined): boolean => fill === undefined || fill === '#ffffff';
@@ -137,6 +163,18 @@ function isExample(p: FormParagraph, flowing: boolean): boolean {
   }
   if (p.place === 'cell' && colorShare(p, (r) => isGray(r.color)) >= 0.5 && isGrayPlaceholder(p.text)) return true;
   return blue >= 0.5 || placeholderShare(p.text) >= 0.4;
+}
+
+/**
+ * 검정으로 적은 보기 가운데 모양이 분명한 것: 띄워 쓴 동그라미("○ ○ ○"),
+ * 본문 줄에서는 가린 글자 묶음이 둘 이상인 줄("담당자 김○○ 사무국장 이△△". 문장으로 끝나는 줄은 안내문이라 뺀다),
+ * 표 칸에서는 가린 글자가 글자의 4분의 1 이상인 글("00구, 00구", "(00회관)", "0 0 비"). 보통 예시 문장은 잡지 않는다(잘못 잡을 위험이 크다).
+ */
+function isBlackExample(p: FormParagraph, flowing: boolean): boolean {
+  const t = p.text;
+  if (isSpacedCircles(t)) return true;
+  const m = masks(t);
+  return flowing ? m.count >= 2 && !isSentence(t) : m.share >= 0.25;
 }
 
 /** 누름틀 수를 뺀 개체 수(누름틀은 채울 자리라서 "이미 든 개체"로 세지 않는다) */
@@ -162,6 +200,28 @@ function joinLabels(parts: string[]): string {
   return kept.join(' · ');
 }
 
+/** 같은 행 왼쪽·같은 열 위쪽으로 한 칸. 칸 경계가 맞지 않으면(나뉜 칸이 여럿) null */
+function step(t: FormTable, c: FormTableCell, dir: 'left' | 'up'): FormTableCell | null {
+  if (dir === 'left') {
+    const col = c.col - 1;
+    if (col < 0) return null;
+    const xs = t.cells.filter((x) => x.col <= col && col < x.col + x.colSpan && x.row < c.row + c.rowSpan && c.row < x.row + x.rowSpan);
+    const x = xs[0];
+    return xs.length === 1 && x !== undefined && x.row <= c.row && x.row + x.rowSpan >= c.row + c.rowSpan ? x : null;
+  }
+  const row = c.row - 1;
+  if (row < 0) return null;
+  const xs = t.cells.filter((x) => x.row <= row && row < x.row + x.rowSpan && x.col < c.col + c.colSpan && c.col < x.col + x.colSpan);
+  const x = xs[0];
+  if (!(xs.length === 1 && x !== undefined && x.col <= c.col && x.col + x.colSpan >= c.col + c.colSpan)) return null;
+  // 더 넓은 윗칸은 묶음 머리글일 때만 이름으로 본다: 그 양 끝이 아래 행의 칸 경계와 맞아야 한다
+  if (x.colSpan > c.colSpan) {
+    const below = t.cells.filter((y) => y.row <= c.row && c.row < y.row + y.rowSpan);
+    if (!below.some((y) => y.col === x.col) || !below.some((y) => y.col + y.colSpan === x.col + x.colSpan)) return null;
+  }
+  return x;
+}
+
 export function analyzeForm(facts: FormFacts): FormAnalysis {
   const paras = facts.paragraphs;
   const byIndex = new Map<number, FormParagraph>(paras.map((p) => [p.index, p]));
@@ -180,13 +240,40 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
     return at !== undefined && frameShape(at.table, at.cell);
   };
 
+  // ①-0 회색 보기 값이 든 칸: 흰 칸이고 글자의 절반 이상이 회색이며, 행이나 열 이름이 회색이 아닌 글이어서 대비가 있는 칸.
+  //      문서 글씨가 모두 회색인 표는 이름도 회색이라 대비가 없어 잡지 않는다. 숫자뿐인 이름("1")은 대비로 보지 않는다(사진 상자 위의 "1 | 사진설명").
+  const letters = (p: FormParagraph): number => p.text.replace(/\s/gu, '').length;
+  const grayShareOf = (c: FormTableCell): number => {
+    const ps = parasOf(c.paragraphs).filter((p) => p.text.trim() !== '');
+    const all = ps.reduce((n, p) => n + letters(p), 0);
+    return all === 0 ? 0 : ps.reduce((n, p) => n + colorShare(p, (x) => isGray(x.color)) * letters(p), 0) / all;
+  };
+  const contrastName = (t: FormTable, c: FormTableCell, dir: 'left' | 'up'): boolean => {
+    for (let x = step(t, c, dir); x !== null; x = step(t, x, dir)) {
+      const ps = parasOf(x.paragraphs);
+      if (ps.some((p) => p.tables.length > 0)) return false;
+      const text = squash(ps.map((p) => p.text).join(' '));
+      if (text === '' || grayShareOf(x) >= 0.5 || NUMERIC.test(text)) continue; // 빈 칸·다른 회색 값·숫자는 건너뛴다
+      return text.length <= MAX_LABEL && /[가-힣A-Za-z]/u.test(text);
+    }
+    return false;
+  };
+  const grayCells = new Set<FormTableCell>();
+  for (const t of facts.tables)
+    for (const c of t.cells) if (isWhite(c.fill) && grayShareOf(c) >= 0.5 && (contrastName(t, c, 'left') || contrastName(t, c, 'up'))) grayCells.add(c);
+
   // ① 문단의 역할(작성요령의 덧붙임 줄은 ②에서)
   const role = new Map<number, Role>();
+  /** 같은 곳(본문·칸)의 바로 앞 문단이 회색 값 줄의 보기였는가(이어지는 회색 줄도 보기다) */
+  const lastIn = new Map<string, { grayExample: boolean }>();
   for (const p of paras) {
     const t = p.text.trim();
     const inputs = p.inputs ?? [];
     const at = cellOfPara.get(p.index);
     const flowingLine = p.place === 'body' || inFrameShape(p);
+    const gray = colorShare(p, (x) => isGray(x.color));
+    const before = lastIn.get(containerOf(p));
+    let grayExample = false;
     let r: Role;
     if (p.place === 'area' && p.area?.kind !== 'textbox') r = t === '' ? 'empty' : GUIDE_START.test(t) ? 'guide' : 'text';
     else if (inputs.some((x) => x.value === '')) r = 'input';
@@ -196,16 +283,67 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
     else if (isCheckText(t)) r = 'check';
     else if (isFormatText(p.text) || (at !== undefined && at.cell.row > 0 && isWhite(at.cell.fill) && isUnitOnly(t))) r = 'format';
     else if (flowingLine && /[:：]\s+$/u.test(p.text) && squash(t).length <= 40) r = 'format';
-    else if (p.place === 'cell' && colorShare(p, (x) => isGray(x.color)) >= 0.5 && isGrayPlaceholder(t)) r = 'example'; // 회색 표시 예("○")는 글머리가 아니다
+    else if (isBlackExample(p, flowingLine)) r = 'example';
+    else if (flowingLine && (isGrayValueLine(p) || (before?.grayExample === true && gray >= 0.9))) {
+      r = 'example';
+      grayExample = true;
+    } else if (isSignatureLine(p.text)) r = 'format';
+    else if (p.place === 'cell' && gray >= 0.5 && isGrayPlaceholder(t)) r = 'example'; // 회색 표시 예("○")는 글머리가 아니다
+    else if (!flowingLine && at !== undefined && grayCells.has(at.cell) && gray >= 0.5) r = 'example';
     else if (isBulletOnly(t)) r = 'bullet';
     else if (isExample(p, flowingLine)) r = 'example';
     else if ((p.place === 'body' || singleRow(p) || inFrameShape(p)) && isHeading(t) && colorShare(p, (x) => isBlue(x.color)) < 0.5) r = 'heading';
     else r = 'text';
     role.set(p.index, r);
+    lastIn.set(containerOf(p), { grayExample });
   }
   const roleOf = (p: FormParagraph): Role => role.get(p.index) as Role;
 
-  // ①-2 안내 상자와 작성요령 표: 그 안의 줄은 작성요령이다. boxLine 은 "새 작성요령을 여는 줄인가"
+  // ①-1 글머리 뒤 "(예)"로 시작하는 줄(" ㅇ (예) ‘주민등록번호’ 기재란 삭제")은 보기다. 다만 바로 앞(빈 줄 건너)이 제목 줄이거나 다른 보기 줄이거나
+  //      칸의 첫 줄일 때만이다. 설명 글·주석 뒤에 붙은 "(예) …"는 그 설명의 예라서 채울 곳이 아니다.
+  const byContainer = new Map<string, FormParagraph[]>();
+  for (const p of paras) if (p.place !== 'area' || p.area?.kind === 'textbox') byContainer.set(containerOf(p), [...(byContainer.get(containerOf(p)) ?? []), p]);
+  for (const list of byContainer.values()) {
+    let prev: FormParagraph | undefined;
+    for (const p of list) {
+      if (isBlankLine(p)) continue;
+      const r = roleOf(p);
+      if ((r === 'text' || r === 'bullet') && isExampleLine(p.text)) {
+        const ok = prev === undefined ? p.place === 'cell' || cellOfPara.has(p.index) : roleOf(prev) === 'example' || roleOf(prev) === 'heading' || (roleOf(prev) === 'text' && titleMarker(prev.text) !== null);
+        if (ok) role.set(p.index, 'example');
+      }
+      prev = p;
+    }
+  }
+
+  // ①-2 쌍점 바로 뒤에서 끝나는 짧은 이름 줄("생년월일 :", "□ 사 업 명 :")은 앞뒤 줄을 보고 형식 줄로 정한다.
+  //      바로 앞이나 뒤(빈 줄 건너)가 다른 이름 줄·쌍점이 든 형식 줄이거나, 바로 뒤가 같은 번호 갈래의 제목(그 아래 적을 글이 없다)일 때만이다.
+  //      글·목록을 여는 쌍점 줄("신청 방법:" 다음 "- 온라인 접수")은 뒤에 그 글이 오므로 잡지 않는다.
+  //      표 칸에서는 오른쪽에 빈 칸이 있으면 그 칸의 이름이라서 보지 않는다(칸에 이미 형식 줄이 있으면 본다).
+  const colonSlot = (q: FormParagraph): boolean => (roleOf(q) === 'format' && /[:：]/u.test(q.text)) || ((roleOf(q) === 'text' || roleOf(q) === 'heading') && colonName(q.text) !== null);
+  for (const list of byContainer.values()) {
+    const at = list[0] ? cellOfPara.get((list[0] as FormParagraph).index) : undefined;
+    if (at && !frameShape(at.table, at.cell)) {
+      const right = at.table.cells.find((x) => x.row === at.cell.row && x.col === at.cell.col + at.cell.colSpan);
+      if (right && !list.some((q) => roleOf(q) === 'format') && parasOf(right.paragraphs).every((q) => q.text.trim() === '' && q.tables.length === 0)) continue;
+    }
+    const found: FormParagraph[] = [];
+    list.forEach((p, i) => {
+      const r = roleOf(p);
+      if ((r !== 'text' && r !== 'heading') || colonName(p.text) === null) return;
+      const near = (dir: 1 | -1): FormParagraph | undefined => {
+        for (let k = i + dir; k >= 0 && k < list.length; k += dir) if (!isBlankLine(list[k] as FormParagraph)) return list[k];
+        return undefined;
+      };
+      const prev = near(-1);
+      const next = near(1);
+      const mark = titleMarker(p.text);
+      if ((prev && colonSlot(prev)) || (next && colonSlot(next)) || (next && mark !== null && titleMarker(next.text) === mark)) found.push(p);
+    });
+    for (const p of found) role.set(p.index, 'format');
+  }
+
+  // ①-3 안내 상자와 작성요령 표: 그 안의 줄은 작성요령이다. boxLine 은 "새 작성요령을 여는 줄인가"
   const boxLine = new Map<number, boolean>();
   const guideTables = new Set<number>();
   const TEXTUAL: Role[] = ['text', 'guide', 'bullet', 'heading', 'empty'];
@@ -335,6 +473,7 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
       const objects = ps.reduce((n, p) => n + otherObjects(p), 0);
       const tiny = isTiny(c);
       let kind: FormFieldKind | null = null;
+      let guideOnly = false;
       if (!excluded.has(t.number) && !guideTables.has(t.number)) {
         // 검정 글(자료·설명)과 섞인 색 글씨는 강조일 뿐 예시로 보지 않는다(글이 이미 든 칸이다). 누름틀은 그래도 채울 곳이다.
         if (has('input')) kind = has('example') ? 'example' : 'empty';
@@ -344,10 +483,15 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
         else if (texts.length === 0 && !nestedContent && pictures === 0 && objects === 0 && isWhite(c.fill) && !tiny) {
           if (has('bullet')) kind = 'bullet';
           else if (has('empty') || has('host')) kind = 'empty';
+          else if (has('guide') && !(t.rows === 1 && t.cols === 1)) {
+            // 작성요령만 든 흰 칸("※ … 기재"): 이름이 있으면 그 작성요령대로 적을 빈 칸이다(⑦에서 이름을 본다).
+            kind = 'empty';
+            guideOnly = true;
+          }
         }
       }
       const spacer = tiny && ps.every((p) => p.text.trim() === '' && p.tables.length === 0) && pictures === 0 && objects === 0;
-      cellInfo.set(c, { table: t, cell: c, paras: ps, kind, label: false, data: false, spacer, short: false, text: texts.map((p) => p.text).join(' ') });
+      cellInfo.set(c, { table: t, cell: c, paras: ps, kind, label: false, data: false, spacer, short: false, text: texts.map((p) => p.text).join(' '), guideOnly });
     }
   }
   const rightOf = (t: FormTable, c: FormTableCell): FormTableCell | undefined => t.cells.find((x) => x.row === c.row && x.col === c.col + c.colSpan);
@@ -381,45 +525,40 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
   };
   markLabels();
 
-  // ⑤ 이름(행 이름·열 이름): 같은 행 왼쪽·같은 열 위쪽으로 한 칸씩 간다. 칸 경계가 맞지 않으면 멈춘다.
-  const step = (t: FormTable, c: FormTableCell, dir: 'left' | 'up'): FormTableCell | null => {
-    if (dir === 'left') {
-      const col = c.col - 1;
-      if (col < 0) return null;
-      const xs = t.cells.filter((x) => x.col <= col && col < x.col + x.colSpan && x.row < c.row + c.rowSpan && c.row < x.row + x.rowSpan);
-      const x = xs[0];
-      return xs.length === 1 && x !== undefined && x.row <= c.row && x.row + x.rowSpan >= c.row + c.rowSpan ? x : null;
-    }
-    const row = c.row - 1;
-    if (row < 0) return null;
-    const xs = t.cells.filter((x) => x.row <= row && row < x.row + x.rowSpan && x.col < c.col + c.colSpan && c.col < x.col + x.colSpan);
-    const x = xs[0];
-    if (!(xs.length === 1 && x !== undefined && x.col <= c.col && x.col + x.colSpan >= c.col + c.colSpan)) return null;
-    // 더 넓은 윗칸은 묶음 머리글일 때만 이름으로 본다: 그 양 끝이 아래 행의 칸 경계와 맞아야 한다
-    if (x.colSpan > c.colSpan) {
-      const below = t.cells.filter((y) => y.row <= c.row && c.row < y.row + y.rowSpan);
-      if (!below.some((y) => y.col === x.col) || !below.some((y) => y.col + y.colSpan === x.col + x.colSpan)) return null;
-    }
-    return x;
-  };
+  // ⑤ 이름(행 이름·열 이름): 같은 행 왼쪽·같은 열 위쪽으로 한 칸씩 간다(step). 칸 경계가 맞지 않으면 멈춘다.
   /**
    * 한 방향의 이름들(바깥 단계부터). 채울 곳 후보·간격용 칸은 건너뛰고, 처음 이름 칸부터 바로 이어진 이름 칸을 모은다.
    * 이름 칸 사이나 앞에 낀 짧은 글 칸("1단계", 연차 번호 "1")과 낱말이 든 형식 칸("기타(   )", "1단계(yy~yy)")은 머리글의 한 단계로 본다.
    * 이런 칸만 있고 이름 칸이 없으면, 둘 이상 이어졌거나 낱말이 든 형식 칸일 때만 이름으로 쓴다.
    * 행 이름이 이미 있으면(rowNamed) 위로 갈 때 그 행의 하나뿐인 이름 칸(바로 오른쪽이 채울 칸)에서 멈춘다: 그 이름은 자기 행의 값을 가리키지 열 머리글이 아니다.
    * 위로 갈 때 표 너비 전체를 덮는 칸(표 제목·단위 줄)은 바로 위에서 처음 만난 칸이 아니면 머리글로 보지 않는다.
+   * 위로 가다 만난 "총계 | 5,500" 같은 행의 이름(바로 오른쪽이 채울 칸이고, 같은 행의 다른 이름은 출발 칸도 함께 덮는 묶음 이름뿐)은 열 머리글이 아니므로 건너뛴다(skipRowNames).
+   * 건너뛴 칸이 출발 칸보다 넓으면 출발 칸의 열을 따라 계속 올라간다(소계 행의 합쳐진 칸 너머에 있는 열 머리글).
    */
-  const walk = (t: FormTable, c: FormTableCell, dir: 'left' | 'up', rowNamed = false): string[] => {
+  const walk = (t: FormTable, c: FormTableCell, dir: 'left' | 'up', rowNamed = false, skipRowNames = true): string[] => {
     const out: string[] = [];
     const tentative: string[] = [];
     let wordy = false;
     let skipped = false;
     const mid: Array<{ text: string; span: number }> = [];
     const spanOf = (x: FormTableCell): number => (dir === 'left' ? x.rowSpan : x.colSpan);
-    for (let x = step(t, c, dir); x !== null; x = step(t, x, dir)) {
+    let widened = false;
+    let passedRowName = false;
+    /** 다음 걸음을 뗄 자리. 넓은 칸을 건너뛰었으면 그 행에서 출발 칸의 열만 잡는다 */
+    let from: FormTableCell = c;
+    const skip = (x: FormTableCell): void => {
+      skipped = true;
+      if (dir !== 'up' || x.colSpan <= c.colSpan) return;
+      from = { ...x, col: c.col, colSpan: c.colSpan };
+      widened = true;
+    };
+    for (let x = step(t, from, dir); x !== null; x = step(t, from, dir)) {
+      from = x;
       const info = infoOf(x);
       const started = out.length > 0 || tentative.length > 0;
-      if (dir === 'up' && t.cols > 1 && x.colSpan >= t.cols && (started || skipped)) break;
+      // 표 너비 전체를 덮는 칸(표 제목·단위 줄)은 표 너비를 다 덮는 칸 바로 위에서 처음 만난 칸일 때만 머리글로 본다.
+      // 행 이름이 이미 있거나 이 칸이 표 너비의 일부만 덮으면 표 제목이다.
+      if (dir === 'up' && t.cols > 1 && x.colSpan >= t.cols && (started || skipped || rowNamed || c.colSpan < t.cols)) break;
       const text = cleanLabel(info.kind === 'format' ? info.paras.map((p) => p.text).join(' ') : info.text);
       // 낱말이 든 형식 칸은 머리글의 한 단계일 수 있다. 다만 이 칸과 출발 칸이 같은 모양의 "이름 | 값" 짝이면
       // (옆의 이름 칸이 같은 열·너비, 왼쪽으로 걸을 때는 같은 행·높이) 이 칸은 다른 이름의 값이다.
@@ -430,11 +569,24 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
       // 머리글 행(열)이면 이름 칸이 옆 이름 말고도 더 있다
       const band = (y: FormTableCell): boolean => (dir === 'up' ? y.row < x.row + x.rowSpan && x.row < y.row + y.rowSpan : y.col < x.col + x.colSpan && x.col < y.col + y.colSpan);
       const headerBand = t.cells.some((y) => y !== side && y !== x && band(y) && infoOf(y).label);
-      const headerFormat = info.kind === 'format' && text.length <= MAX_HEADER_FORMAT && (!pair || headerBand) && /[가-힣A-Za-z]{2,}/u.test(text.replace(/(?<![A-Za-z])(?:YYYY|YY|yyyy|yy|MM|mm|DD|dd)(?![A-Za-z])/gu, ''));
+      // 쌍점이 든 형식 칸("일시/장소 :      /")은 값을 적는 자리이지 머리글이 아니다.
+      const headerFormat = info.kind === 'format' && text.length <= MAX_HEADER_FORMAT && !/[:：]/u.test(text) && (!pair || headerBand) && /[가-힣A-Za-z]{2,}/u.test(text.replace(/(?<![A-Za-z])(?:YYYY|YY|yyyy|yy|MM|mm|DD|dd)(?![A-Za-z])/gu, ''));
       const inner = info.short || (info.data && /^\d{1,2}$/u.test(squash(info.text))) || headerFormat;
       if (info.label) {
         const next = rightOf(t, x);
-        if (rowNamed && next !== undefined && infoOf(next).kind !== null && !t.cells.some((y) => y !== x && band(y) && infoOf(y).label)) break;
+        if (dir === 'up' && out.length === 0 && next !== undefined && infoOf(next).kind !== null) {
+          const others = t.cells.filter((y) => y !== x && band(y) && infoOf(y).label);
+          const group = (y: FormTableCell): boolean => y.col + y.colSpan <= x.col && y.row <= c.row && c.row < y.row + y.rowSpan;
+          if (others.every(group)) {
+            if (skipRowNames) {
+              passedRowName = true;
+              tentative.length = 0;
+              skip(x);
+              continue;
+            }
+            if (rowNamed) break;
+          } else if (widened || passedRowName) break; // 이름과 값이 번갈아 놓인 행이다. 건너뛰어 온 칸의 머리글이 아니다.
+        }
         // 이름 칸 사이에 낀 짧은 글은, 바깥 이름 칸이 그 글보다 넓게(여러 행·열을) 덮을 때만 머리글의 한 단계다.
         // 같은 너비면 바깥 이름의 값이다("주소 | 서울시 | 비고 | 빈 칸"의 "서울시").
         if (mid.length > 0 && mid.some((m) => spanOf(x) <= m.span)) {
@@ -445,7 +597,7 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
       } else if (!started && !headerFormat && (info.kind !== null || info.spacer)) {
         // 고르는 칸 위의 이름은 그 고르는 칸의 이름이다. 아래의 다른 칸에 붙이지 않는다.
         if (rowNamed && info.kind === 'check' && infoOf(c).kind !== 'check') break;
-        skipped = true;
+        skip(x);
       } else if (inner) {
         if (out.length > 0) mid.push({ text, span: spanOf(x) });
         else {
@@ -455,6 +607,8 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
       } else break;
     }
     out.push(...mid.map((m) => m.text));
+    // 행 이름을 건너뛰고도 열 머리글을 찾지 못했으면 건너뛰지 않고 다시 본다("사업명 | 빈 칸" 아래의 이름 없는 칸).
+    if (out.length === 0 && passedRowName) return walk(t, c, dir, rowNamed, false);
     if (out.length === 0 && (tentative.length >= 2 || wordy) && tentative.some((s) => !NUMERIC.test(s))) out.push(...tentative);
     return out.reverse();
   };
@@ -586,10 +740,11 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
   for (const info of cellInfo.values()) {
     if (!info.kind) continue;
     const { table: t, cell: c } = info;
-    const label = labelOf(t, c);
+    // 작성요령만 든 칸은 왼쪽 이름, 또는 표 너비 전체를 덮지 않는 칸이면 위쪽 이름이 있어야 한다(표 끝의 전체 너비 참고 줄은 채울 곳이 아니다).
+    const label = info.guideOnly ? (c.colSpan >= t.cols ? joinLabels(walk(t, c, 'left')) : labelOf(t, c)) : labelOf(t, c);
     const ofRole = (r: Role): FormParagraph[] => info.paras.filter((p) => roleOf(p) === r);
     const inputs = ofRole('input');
-    if (info.kind === 'empty' && inputs.length === 0 && label === '' && !(t.rows === 1 && t.cols === 1)) continue;
+    if (info.kind === 'empty' && inputs.length === 0 && label === '' && (info.guideOnly || !(t.rows === 1 && t.cols === 1))) continue;
     const local = localGuides(info.paras);
     const examples = ofRole('example');
     let kind: FormFieldKind = info.kind;
@@ -672,12 +827,18 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
     for (const g of local) ownedGuides.add(g);
     let kind: FormFieldKind = r === 'input' ? 'empty' : r;
     if ((kind === 'empty' || kind === 'example') && (asksImage(p.text) || asksImage(guideText(local)))) kind = 'image';
-    // 줄의 이름: 누름틀이나 쌍점 앞에 적힌 글("회사명 :", "가. 주관기관명:")
+    // 줄의 이름: 누름틀이나 쌍점 앞에 적힌 글("회사명 :", "가. 주관기관명:", "□ 사 업 명 :"). 앞의 번호·글머리는 뗀다.
     let label = '';
     if (r === 'input') label = cleanLabel(p.text.replace(/[:：]\s*$/u, ''));
     else if ((r === 'format' || r === 'check') && /[:：]/u.test(p.text)) {
-      const head = squash((p.text.split(/[:：]/u)[0] as string).replace(/^\s*(?:[(（]?[0-9가-힣]{1,2}[.)）]|[①-⑳])\s*/u, ''));
+      const head = squash((p.text.split(/[:：]/u)[0] as string).replace(/^[\s\p{Co}]*(?:[(（]?[0-9가-힣]{1,2}[.)）]|[①-⑳]|[^\p{L}\p{N}\s(（]|ㅇ(?=\s))\s*/u, ''));
       if (head.length > 0 && head.length <= MAX_LABEL) label = cleanLabel(head);
+    } else if (r === 'format' && isSignatureLine(p.text)) {
+      // 서명 줄은 서명 표시 앞의 글이 이름이다("성    명        (인)")
+      label = cleanLabel(p.text.replace(TRAILING_NOTE, ''));
+    } else if (r === 'example') {
+      // 보기 값이 든 줄은 쌍점 앞의 짧은 이름("2. 교부신청액 : 금4,000,000원")
+      label = cleanLabel(colonName((/^[^:：]*[:：]/u.exec(p.text) ?? [''])[0]) ?? '');
     }
     pending.push({ first: p.index, kind, label, current: r === 'input' ? '' : p.text.trim(), paragraphs: [p.index], place: p.cell ? { cell: p.cell } : p.area ? { area: p.area } : {}, local });
   }
@@ -887,8 +1048,12 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
     const r = roleOf(p);
     if (inExcludedTable(p)) continue;
     if (p.place === 'area' && p.area?.kind !== 'textbox') continue;
+    // 제목·글 줄 뒤에 붙은 작성요령("□ 사업개요(총괄)      ※ 반드시 1매(Page)로 작성")은 ※ 뒤 글만 작성요령으로 읽는다.
+    const tail = r === 'guide' ? null : /\s[※☞]\s*\S/u.exec(p.text);
+    const head = tail ? p.text.slice(0, tail.index) : p.text;
     if (r === 'guide') sources.push({ index: p.index, text: p.text, guide: true, section: sectionAt.get(p.index) });
-    else if (r === 'text') sources.push({ index: p.index, text: p.text, guide: false, section: sectionAt.get(p.index) });
+    else if (r === 'text') sources.push({ index: p.index, text: head, guide: false, section: sectionAt.get(p.index) });
+    if (tail) sources.push({ index: p.index, text: p.text.slice(tail.index + 1), guide: true, section: sectionAt.get(p.index) });
   }
   const rules: FormRule[] = readRules(sources).map((r, n) => ({ id: `r${n + 1}`, ...r }));
 
