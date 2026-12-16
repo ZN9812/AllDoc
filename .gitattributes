@@ -1,0 +1,2 @@
+# 작업 폴더의 줄바꿈도 LF 로 맞춘다(.editorconfig 와 같다). Windows 의 core.autocrlf=true 가 CRLF 로 바꾸지 않게 한다.
+* text=auto eol=lf

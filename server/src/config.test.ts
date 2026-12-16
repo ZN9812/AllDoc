@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_COMPILE_LIMITS } from '@alldoc/shared';
 import { ConfigError, DEFAULT_MODEL, loadConfig } from './config';
@@ -164,8 +165,8 @@ describe('요금제 설정', () => {
 
   it('백업은 기본으로 DATA_DIR/backups 에 14개, BACKUP_KEEP=0 이면 끈다', () => {
     const plans = { default: 'free', plans: [plan('free')] };
-    expect(load(plans, { DATA_DIR: '/srv/data' }).backup).toEqual({ dir: '/srv/data/backups', keep: 14 });
-    expect(load(plans, { BACKUP_DIR: '/mnt/bk', BACKUP_KEEP: '0' }).backup).toEqual({ dir: '/mnt/bk', keep: 0 });
+    expect(load(plans, { DATA_DIR: '/srv/data' }).backup).toEqual({ dir: resolve('/srv/data/backups'), keep: 14 });
+    expect(load(plans, { BACKUP_DIR: '/mnt/bk', BACKUP_KEEP: '0' }).backup).toEqual({ dir: resolve('/mnt/bk'), keep: 0 });
     expect(problemsOf(() => load(plans, { BACKUP_KEEP: '-1' })).length).toBeGreaterThan(0);
   });
 

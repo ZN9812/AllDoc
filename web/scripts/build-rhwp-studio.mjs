@@ -87,7 +87,8 @@ function applyPatches(srcDir, studioDir) {
   run('git', ['checkout', '--', ...PATCHES.map((p) => ['rhwp-studio', ...p.file].join('/'))], { cwd: srcDir });
   for (const p of PATCHES) {
     const file = join(studioDir, ...p.file);
-    const text = readFileSync(file, 'utf8');
+    // 예전 빌드가 Windows 에서 CRLF 로 받아 둔 소스(.cache)도 그대로 쓸 수 있게 LF 로 맞춘다.
+    const text = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
     const matches = [...text.matchAll(new RegExp(p.anchor.source, p.anchor.flags.includes('g') ? p.anchor.flags : `${p.anchor.flags}g`))];
     if (matches.length !== 1) throw new Error(`편집기 패치 자리를 찾지 못했어요(${p.file.join('/')}: ${matches.length}곳). 편집기 버전이 바뀌었는지 확인하세요.`);
     const at = matches[0].index;
@@ -148,7 +149,8 @@ try {
   if (!existsSync(join(src, '.git'))) {
     rmSync(src, { recursive: true, force: true });
     mkdirSync(cache, { recursive: true });
-    run('git', ['clone', '--depth', '1', '--branch', TAG, '--filter=blob:none', '--sparse', REPO, src]);
+    // 사용자의 git 설정(Windows 의 core.autocrlf=true)이 소스를 CRLF 로 바꾸면 패치 자리를 찾지 못한다.
+    run('git', ['clone', '-c', 'core.autocrlf=false', '--depth', '1', '--branch', TAG, '--filter=blob:none', '--sparse', REPO, src]);
   }
   run('git', ['sparse-checkout', 'set', 'rhwp-studio', 'npm/editor', 'npm/hwpctrl-ocx', 'assets/fonts'], { cwd: src });
   const head = run('git', ['rev-parse', 'HEAD'], { cwd: src });

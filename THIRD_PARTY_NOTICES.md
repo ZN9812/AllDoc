@@ -46,12 +46,12 @@ SuperDoc의 문의처는 패키지의 `NOTICE.md`에 `legal@superdoc.dev`로 적
 | `superdoc` | 2.19.1 | AGPL-3.0 (위 설명 참고) | Word(DOCX) 편집 화면 |
 | `@superdoc/docx-engine` | 0.18.0 | 독점 (위 설명 참고) | SuperDoc의 DOCX 처리 엔진 |
 | React, React DOM | 19.3.0 | MIT | 화면 |
-| React Router | 7.18.4 | MIT | 화면 이동 |
+| React Router | 7.18.7 | MIT | 화면 이동 |
 | zustand | 5.0.15 | MIT | 화면 상태 |
 | idb | 8.0.3 | ISC | 브라우저 저장소(IndexedDB) |
 | marked | 18.0.14 | MIT | 마크다운 미리보기 |
-| DOMPurify | 3.4.16 | MPL-2.0 또는 Apache-2.0 | 마크다운 미리보기에서 위험한 코드 걸러내기 |
-| zod | 4.6.5 | MIT | 요청·응답 검증(브라우저와 서버 공용) |
+| DOMPurify | 3.5.1 | MPL-2.0 또는 Apache-2.0 | 마크다운 미리보기에서 위험한 코드 걸러내기 |
+| zod | 4.6.7 | MIT | 요청·응답 검증(브라우저와 서버 공용) |
 | Noto Sans KR (`@fontsource-variable/noto-sans-kr`) | 5.3.0 | SIL OFL 1.1 | 화면 글꼴 |
 | [CodeMirror 6](https://codemirror.net) `@codemirror/{state,view,commands,language,search,lint,legacy-modes}` | state 6.7.6, view 6.43.14, commands 6.11.1, language 6.13.1, search 6.7.2, lint 6.9.7, legacy-modes 6.5.5 | MIT | LaTeX 원고 편집기(구문 색은 `legacy-modes` 의 `stex`). tex 문서를 열 때만 내려받습니다. 함께 들어가는 `@lezer/*`, `style-mod`, `w3c-keyname`, `crelt`, `@marijn/find-cluster-break` 도 MIT 입니다. |
 | [fflate](https://github.com/101arrowz/fflate) | 0.8.3 | MIT | LaTeX 프로젝트 ZIP 읽기·쓰기, 템플릿 ZIP 만들기(빌드) |
@@ -71,8 +71,8 @@ rhwp-studio 빌드는 웹 글꼴(Pretendard, 나눔, Noto, 고운, Spoqa 등)을
 
 | 부품 | 버전 | 라이선스 | 쓰임 |
 | --- | --- | --- | --- |
-| Hono | 4.13.12 | MIT | 웹 서버 |
-| `@hono/node-server` | 2.1.3 | MIT | Node.js 연결 |
+| Hono | 4.13.27 | MIT | 웹 서버 |
+| `@hono/node-server` | 2.1.13 | MIT | Node.js 연결 |
 | `@anthropic-ai/sdk` | 0.131.0 | MIT | Claude 연결(공식 SDK) |
 | SQLite | Node.js 내장(`node:sqlite`) | Public Domain / Node.js (MIT) | 하루 사용 횟수 저장 |
 

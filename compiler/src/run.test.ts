@@ -33,9 +33,10 @@ describe('작업 검사', () => {
 
 describe('bubblewrap 인자', () => {
   it('이름공간을 모두 나누고 환경을 비운 뒤, 작업 폴더만 쓰기로 붙이고 TeX 설정을 환경 변수로 준다', () => {
-    const args = bwrapArgs('/work/j1', { roBinds: ['/usr', '/nonexistent-path-for-test'] }, { shell_escape: 'f', openin_any: 'p' });
+    const existing = process.cwd(); // 어느 운영체제에나 있는 경로(Windows 에는 /usr 이 없다)
+    const args = bwrapArgs('/work/j1', { roBinds: [existing, '/nonexistent-path-for-test'] }, { shell_escape: 'f', openin_any: 'p' });
     expect(args.slice(0, 4)).toEqual(['--unshare-all', '--die-with-parent', '--new-session', '--clearenv']);
-    expect(args.join(' ')).toContain('--ro-bind /usr /usr');
+    expect(args.join(' ')).toContain(`--ro-bind ${existing} ${existing}`);
     expect(args).not.toContain('/nonexistent-path-for-test');
     expect(args.join(' ')).toContain('--bind /work/j1 /w');
     expect(args.join(' ')).toContain('--setenv shell_escape f');
