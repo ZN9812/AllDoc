@@ -5,7 +5,7 @@ import EngineBoundary, { EngineFailure } from '../editor/EngineBoundary';
 import MobileBar from '../editor/MobileBar';
 import PagesList from '../editor/PagesList';
 import SidePanel from '../editor/SidePanel';
-import { useEditor } from '../editor/store';
+import { selectUnsentFill, useEditor } from '../editor/store';
 import { engineFor } from '../engines/registry';
 import type { EngineHandle, LoadedDoc, PagesApi } from '../engines/types';
 import { getDoc, isQuotaError, saveWorking, touchOpened } from '../lib/docs';
@@ -48,7 +48,7 @@ export default function EditorPage({ id }: { id: string }) {
         setSave({ kind: 'saved', at: stored.meta.updatedAt });
         setLoad({
           status: 'ready',
-          doc: { id: stored.meta.id, name: stored.meta.name, kind: stored.meta.kind, blob: stored.working },
+          doc: { id: stored.meta.id, name: stored.meta.name, kind: stored.meta.kind, blob: stored.working, original: stored.original },
           edited: stored.meta.edited,
           updatedAt: stored.meta.updatedAt,
         });
@@ -96,7 +96,13 @@ export default function EditorPage({ id }: { id: string }) {
     timer.current = window.setTimeout(() => void flush(), AUTOSAVE_MS);
   }, [flush]);
 
-  const onReady = useCallback((h: EngineHandle) => useEditor.getState().setEngine(h), []);
+  const onReady = useCallback(
+    (h: EngineHandle) => {
+      useEditor.getState().setEngine(h);
+      useEditor.getState().bringFill(id);
+    },
+    [id],
+  );
   const onPages = useCallback((p: PagesApi | null) => useEditor.getState().setPages(p), []);
   const onNotice = useCallback((message: string) => toast(message), []);
 
@@ -116,7 +122,8 @@ export default function EditorPage({ id }: { id: string }) {
       if (document.visibilityState === 'hidden') void flush();
     };
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (dirty.current) e.preventDefault();
+      // 저장하지 않은 변경이 있거나, 양식 탭에 쓰고 아직 문서에 넣지 않은 글이 있으면 닫기 전에 묻는다.
+      if (dirty.current || selectUnsentFill(useEditor.getState())) e.preventDefault();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') useEditor.getState().closeSheet();
@@ -129,9 +136,10 @@ export default function EditorPage({ id }: { id: string }) {
       window.removeEventListener('beforeunload', onUnload);
       document.removeEventListener('keydown', onKey);
       void flush();
+      useEditor.getState().keepFill(id); // 양식 탭에 쓰고 넣지 않은 글은 돌아왔을 때 이어 준다.
       useEditor.getState().reset();
     };
-  }, [flush]);
+  }, [flush, id]);
 
   if (load.status === 'loading') {
     return (

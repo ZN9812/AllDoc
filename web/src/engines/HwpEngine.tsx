@@ -2,9 +2,10 @@ import { createStudio, type RhwpEditor } from '@rhwp/editor';
 import { useEffect, useRef, useState } from 'react';
 import { areaLabel, areaName, KIND_MIME, type AreaPlace } from '@alldoc/shared';
 import { analyzeForm } from '../forms/analyze';
+import { keepRemaining, type Analyzed } from '../forms/remain';
 import { loadHwpCore } from './hwp/core';
 import { HwpModel, type CellFocus, type HwpFormat } from './hwp/model';
-import type { ApplyFailure, ApplyResult, EngineHandle, EngineProps, ExportOption } from './types';
+import type { ApplyFailure, EngineHandle, EngineProps, ExportOption } from './types';
 
 /** 우리 서버가 내려주는 한글 편집기(rhwp-studio). 빌드 때 web/public/rhwp-studio 로 들어간다. */
 const STUDIO_BASE = `${import.meta.env.BASE_URL}rhwp-studio/`;
@@ -91,7 +92,7 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
     let timer: number | undefined;
     /** AI 변경을 적용하는 동안에는 편집기를 건드리지 않는다(자동 저장 확인도 쉰다). */
     let busyNow = false;
-    /** 하고 있는 변경(적용). 화면을 떠나기 전에 끝나기를 기다린다. */
+    /** 하고 있는 변경(채우기·적용). 화면을 떠나기 전에 끝나기를 기다린다. */
     let working: Promise<unknown> = Promise.resolve();
 
     const stateOf = async (): Promise<StudioState> => {
@@ -165,8 +166,69 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
           );
         }, POLL_MS);
 
+        /**
+         * 코어 문서를 고치고 편집기에 반영하는 공통 흐름: 그동안 편집기를 건드리지 않고(자동 저장 확인도 쉰다), 편집기에서 고친 내용을 먼저 읽어 온 뒤 고친다.
+         * 편집기에 반영하기 전에, 저장했을 때 빠지는 요소가 없는지 확인한다. 있으면 revert 로 코어 문서를 되돌리고 실패로 알린다(편집기는 건드리지 않는다).
+         * 편집기에는 한 번만 불러온다.
+         */
+        const commitNow = async <R extends { ok: true } | ApplyFailure>(
+          label: string,
+          run: (m: HwpModel) => R | Promise<R>,
+          revert: (m: HwpModel, r: Extract<R, { ok: true }>) => void | Promise<void>,
+          lossMessage: (count: number) => string,
+        ): Promise<R | ApplyFailure> => {
+          busyNow = true;
+          setBusy(label);
+          try {
+            const m = await sync();
+            const r = await run(m);
+            if (!r.ok) return r;
+            const out = m.exportBytes();
+            if (out.lossCount > 0) {
+              await revert(m, r as Extract<R, { ok: true }>);
+              return failed(lossMessage(out.lossCount));
+            }
+            await (studio as RhwpEditor).loadFile(out.bytes, doc.name, { skipUnsavedGuard: true, suppressDialogs: true });
+            const now = await stateOf();
+            modelState = now;
+            seen = now;
+            onDirty();
+            return r;
+          } catch (e) {
+            modelState = null; // 편집기와 어긋났을 수 있으니 다음에 편집기에서 다시 읽는다.
+            return failed(e instanceof Error ? e.message : '편집기에 반영하지 못했어요.');
+          } finally {
+            busyNow = false;
+            setBusy(null);
+          }
+        };
+        const commit: typeof commitNow = (...args) => {
+          const run = commitNow(...args);
+          working = run;
+          return run;
+        };
+        /** 코어 문서를 버린다: 다음에 편집기에서 다시 읽는다(편집기에 아직 반영하지 않았으므로 고치기 전으로 돌아간다). */
+        const discard = (): void => {
+          model = null;
+          modelState = null;
+        };
+
         const native: ExportOption = { id: 'native', label: format === 'hwpx' ? 'HWPX' : 'HWP', ext: format, run: () => exportStudio(format) };
         const other: HwpFormat = format === 'hwpx' ? 'hwp' : 'hwpx';
+        /** 처음 연 원본의 분석(한 번만 만든다). 원본을 읽지 못하면 null: 지금 문서의 분석만 쓴다. */
+        let original: Promise<Analyzed | null> | null = null;
+        const originalForm = (): Promise<Analyzed | null> =>
+          (original ??= (async () => {
+            if (!doc.original) return null;
+            try {
+              const Core = await loadHwpCore();
+              const facts = new HwpModel(new Core(new Uint8Array(await doc.original.arrayBuffer())), format).formFacts();
+              return { facts, analysis: analyzeForm(facts) };
+            } catch {
+              return null;
+            }
+          })());
+
         const handle: EngineHandle = {
           kind: doc.kind,
           canFormat: true,
@@ -186,38 +248,28 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
           ],
           summarize: async () => (await sync()).summarize(),
           // 양식 분석: 문서를 고치지 않고 읽기만 한다(AI 호출 없음).
-          analyzeForm: async () => analyzeForm((await sync()).formFacts()),
-          apply: (ops) => {
-            const run = (async (): Promise<ApplyResult> => {
-              busyNow = true;
-              setBusy('AI 변경을 적용하는 중…');
-              try {
-                const m = await sync();
-                const r = await m.apply(ops);
-                if (!r.ok) return r;
-                // 편집기에 반영하기 전에, 저장했을 때 빠지는 요소가 없는지 확인한다. 있으면 문서를 건드리지 않는다.
-                const out = m.exportBytes();
-                if (out.lossCount > 0) {
-                  await m.apply(r.inverse);
-                  return failed(`이 문서는 AI 변경을 안전하게 저장할 수 없어요(보존되지 않는 요소 ${out.lossCount}개). 문서에서 직접 고쳐 주세요.`);
-                }
-                await (studio as RhwpEditor).loadFile(out.bytes, doc.name, { skipUnsavedGuard: true, suppressDialogs: true });
-                const now = await stateOf();
-                modelState = now;
-                seen = now;
-                onDirty();
-                return r;
-              } catch (e) {
-                modelState = null; // 편집기와 어긋났을 수 있으니 다음에 편집기에서 다시 읽는다.
-                return failed(e instanceof Error ? e.message : '편집기에 반영하지 못했어요.');
-              } finally {
-                busyNow = false;
-                setBusy(null);
-              }
-            })();
-            working = run;
-            return run;
+          // 원본의 채울 곳 가운데 아직 그대로인 곳은, 다른 칸을 많이 채운 뒤에도 채울 곳으로 남긴다(forms/remain.ts).
+          analyzeForm: async () => {
+            const facts = (await sync()).formFacts();
+            const analysis = analyzeForm(facts);
+            const base = await originalForm();
+            return base ? keepRemaining(base, { facts, analysis }) : analysis;
           },
+          apply: (ops) =>
+            commit(
+              'AI 변경을 적용하는 중…',
+              (m) => m.apply(ops),
+              async (m, r) => {
+                await m.apply(r.inverse);
+              },
+              (n) => `이 문서는 AI 변경을 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 고쳐 주세요.`,
+            ),
+          // 양식 채우기·되돌리기(W2): 코어 문서에 넣은 뒤 편집기에 한 번 불러온다. 저장하면 빠지는 요소가 있으면 코어 문서를 버리고
+          // (편집기는 아직 그대로라서 다음에 편집기에서 다시 읽으면 넣기 전으로 돌아간다) 실패로 알린다.
+          fillForm: (fills) =>
+            commit('글을 넣는 중…', (m) => m.fillForm(fills), discard, (n) => `이 문서는 넣은 글을 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 넣어 주세요.`),
+          undoFill: (undo) =>
+            commit('되돌리는 중…', (m) => m.undoFill(undo), discard, (n) => `이 문서는 되돌린 결과를 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 고쳐 주세요.`),
           // 편집기 화면은 별도 문서(iframe)라서 AI 가 고칠 곳을 문서 위에 겹쳐 표시하지는 못한다. 변경 내역 카드로 확인하고,
           // "문서에서 보기"를 누르면 편집기가 그 문단으로 이동한다.
           // 표 안의 문단은 편집기의 공개 이동 수단(본문 문단만 받는다) 대신, 빌드 때 편집기에 끼운 이동 함수(build-rhwp-studio.mjs 의 패치)로

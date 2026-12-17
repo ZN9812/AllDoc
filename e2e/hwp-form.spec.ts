@@ -187,6 +187,149 @@ test.describe('양식 탭(한글)', () => {
     await page.screenshot({ path: shot('05-not-a-form.png') });
   });
 
+  // ---- 글을 직접 써서 넣기(docs/WORKFLOW.md W2). 넣은 글은 내려받은 파일을 앱과 따로 읽어 확인한다(readHwpCells). ----
+  const cardByLabel = (page: Page, label: string) => page.getByTestId('form-card').filter({ has: page.locator('b', { hasText: new RegExp(`^${label}$`) }) });
+  const BASE_CELLS = ['성명', '소속', 'OO기술', '연락처'];
+
+  test('빈 칸·예시 칸·여러 줄을 쓰고 모두 넣으면 문서에 들어가고, 안내가 낡아지지 않으며, 파일로 읽어도 그대로다', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    await expect(page.getByTestId('form-fill-all')).toBeDisabled();
+    await expect(page.getByTestId('form-fill')).toHaveCount(4);
+    await expect(page.getByTestId('form-fill').first()).toBeDisabled();
+
+    await cardByLabel(page, '성명').getByTestId('form-input').fill('홍길동');
+    await cardByLabel(page, '소속').getByTestId('form-input').fill('가나다 연구소');
+    await cardByLabel(page, '연락처').getByTestId('form-input').fill('010-1234-5678\n02-000-0000');
+    await expect(page.getByTestId('form-fill-all')).toHaveText('쓴 글 3곳 모두 넣기');
+    await page.screenshot({ path: shot('08-fill-written.png') });
+
+    await page.getByTestId('form-fill-all').click();
+    await expect(page.locator('.toast').last()).toContainText('3곳에 넣었어요.', { timeout: 30_000 });
+    await expect(page.getByTestId('form-filled')).toHaveCount(3);
+    await expect(cardByLabel(page, '연락처').getByTestId('form-filled')).toContainText('02-000-0000');
+    await expect(page.getByTestId('form-undo')).toHaveCount(3);
+    await expect(page.getByTestId('form-fill-all')).toBeDisabled();
+    await page.waitForTimeout(6000); // 편집기 상태를 주기적으로 확인하는 간격보다 길게
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    await page.screenshot({ path: shot('09-fill-done.png') });
+
+    const file = await downloadAs(page, /^HWP로 내려받기/);
+    expect(readHwpCells(file.bytes)).toEqual(['성명', '홍길동', '소속', '가나다 연구소', '연락처', '010-1234-5678', '02-000-0000']);
+  });
+
+  test('한 곳만 넣고 되돌리면 파일이 원래대로 돌아오고, 입력칸에는 쓰던 글이 남는다', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    const card = cardByLabel(page, '성명');
+    await card.getByTestId('form-input').fill('홍길동');
+    await card.getByTestId('form-fill').click();
+    await expect(card.getByTestId('form-filled')).toBeVisible({ timeout: 30_000 });
+    await expect(card.getByTestId('form-input')).toHaveCount(0);
+    // 다른 칸은 그대로
+    await expect(cardByLabel(page, '연락처').getByTestId('form-filled')).toHaveCount(0);
+    expect(readHwpCells((await downloadAs(page, /^HWP로 내려받기/)).bytes)).toEqual(['성명', '홍길동', '소속', 'OO기술', '연락처']);
+
+    await card.getByTestId('form-undo').click();
+    await expect(card.getByTestId('form-filled')).toHaveCount(0, { timeout: 30_000 });
+    await expect(card.getByTestId('form-input')).toHaveValue('홍길동');
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    expect(readHwpCells((await downloadAs(page, /^HWP로 내려받기/)).bytes)).toEqual(BASE_CELLS);
+  });
+
+  test('글머리 줄에 여러 줄을 넣으면 문단이 늘고, 그 뒤 칸도 이어서 넣을 수 있다', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    await expect(page.getByTestId('form-fill-hint')).toContainText('글머리');
+    const bullet = page.getByTestId('form-card').filter({ has: page.locator('[data-kind=bullet]') });
+    await bullet.getByTestId('form-input').fill('첫째 항목\n둘째 항목');
+    await bullet.getByTestId('form-fill').click();
+    await expect(bullet.getByTestId('form-filled')).toBeVisible({ timeout: 30_000 });
+    // 문단이 늘어도 분석 목록이 낡았다고 하지 않고, 다른 칸을 이어서 넣을 수 있다.
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    const card = cardByLabel(page, '연락처');
+    await card.getByTestId('form-input').fill('010-0000-0000');
+    await card.getByTestId('form-fill').click();
+    await expect(card.getByTestId('form-filled')).toBeVisible({ timeout: 30_000 });
+    expect(readHwpCells((await downloadAs(page, /^HWP로 내려받기/)).bytes)).toEqual(['성명', '소속', 'OO기술', '연락처', '010-0000-0000']);
+  });
+
+  test('다시 분석하면 쓰던 글이 같은 칸으로 이어지고, 넣은 글은 "넣은 글" 묶음에서 되돌릴 수 있다', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    const done = cardByLabel(page, '성명');
+    await done.getByTestId('form-input').fill('홍길동');
+    await done.getByTestId('form-fill').click();
+    await expect(done.getByTestId('form-filled')).toBeVisible({ timeout: 30_000 });
+    await cardByLabel(page, '연락처').getByTestId('form-input').fill('010-1111-2222');
+    // 편집기에서 직접 고쳐 낡게 만든 뒤 다시 분석한다(예시 칸 맨 앞에 글자를 더한다).
+    await fieldByLabel(page, '소속').click();
+    await expect.poll(() => editorState(page), { timeout: 15_000 }).toMatchObject({ inTable: true });
+    await page.waitForTimeout(500);
+    await page.keyboard.type('ZZ');
+    await expect(page.getByTestId('form-stale')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('form-stale').getByTestId('form-reanalyze').click();
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    await expect(cardByLabel(page, '연락처').getByTestId('form-input')).toHaveValue('010-1111-2222');
+    await expect(page.getByTestId('form-orphans')).toHaveCount(0);
+    // 넣은 글은 목록의 카드가 아니라 따로 보이고 되돌릴 수 있다
+    const detached = page.getByTestId('form-detached');
+    await expect(detached).toContainText('홍길동');
+    await detached.getByTestId('form-undo').click();
+    await expect(detached).toHaveCount(0, { timeout: 30_000 });
+    await page.screenshot({ path: shot('10-fill-reanalyzed.png') });
+  });
+
+  test('일부를 넣고 홈에 다녀와도, 다시 분석하면 쓰던 글이 같은 칸으로 이어지고 채운 칸은 다시 나오지 않는다', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    await cardByLabel(page, '성명').getByTestId('form-input').fill('홍길동');
+    await cardByLabel(page, '소속').getByTestId('form-input').fill('가나다 연구소');
+    await page.getByTestId('form-fill-all').click();
+    await expect(page.getByTestId('form-filled')).toHaveCount(2, { timeout: 30_000 });
+    await cardByLabel(page, '연락처').getByTestId('form-input').fill('010-1111-2222');
+    await page.getByRole('link', { name: 'AllDoc 홈' }).click();
+    await page.getByRole('link', { name: /form-sample/ }).first().click();
+    await openFormTab(page);
+    await expect(page.getByTestId('form-left')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('form-analyze')).toBeEnabled({ timeout: 30_000 });
+    await analyze(page);
+    await expect(cardByLabel(page, '연락처').getByTestId('form-input')).toHaveValue('010-1111-2222');
+    await expect(cardByLabel(page, '성명')).toHaveCount(0);
+    await expect(cardByLabel(page, '소속')).toHaveCount(0);
+    await expect(page.getByTestId('form-orphans')).toHaveCount(0);
+  });
+
+  test('여러 줄을 넣어 문단이 늘어도 펼쳐 둔 제목이 접히지 않는다', async ({ page }) => {
+    await openFile(page, makeHwpLongForm());
+    await openFormTab(page);
+    await analyze(page);
+    const closed = page.getByTestId('form-fields').locator('button[aria-expanded="false"]');
+    while (await closed.count()) await closed.first().click();
+    const cards = await page.getByTestId('form-card').count();
+    const first = page.getByTestId('form-card').filter({ has: page.getByTestId('form-input') }).first();
+    await first.getByTestId('form-input').fill('첫째 줄\n둘째 줄');
+    await first.getByTestId('form-fill').click();
+    await expect(page.getByTestId('form-filled')).toHaveCount(1, { timeout: 30_000 });
+    await expect(closed).toHaveCount(0);
+    await expect(page.getByTestId('form-card')).toHaveCount(cards);
+  });
+
+  test('넣지 않은 글이 있으면 창을 닫을 때 나가기 확인이 뜬다', async ({ page }) => {
+    await openFile(page, makeHwpForm());
+    await openFormTab(page);
+    await analyze(page);
+    await cardByLabel(page, '성명').getByTestId('form-input').fill('홍길동');
+    const dialog = page.waitForEvent('dialog');
+    await page.close({ runBeforeUnload: true });
+    expect((await dialog).type()).toBe('beforeunload');
+  });
+
   test('TXT 문서에는 양식 탭이 없다', async ({ page }) => {
     await openFile(page, textFile('메모.txt', '내용'));
     await expect(page.getByRole('tab', { name: 'AI 대화' })).toBeVisible();

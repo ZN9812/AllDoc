@@ -78,6 +78,7 @@ import {
   INSERT_WORDS,
   isBlue,
   colonName,
+  bulletLead,
   isBulletOnly,
   isCheckText,
   isExampleLine,
@@ -188,6 +189,13 @@ const isHeading = (t: string): boolean => {
   const core = squash(t).replace(TRAILING_NOTE, '');
   return isHeadingText(core) && !isFormMark(t) && !/[:：]\s*\S/u.test(core);
 };
+
+/** "검정 이름·글머리 + 회색 값" 줄에서 회색 값이 시작하는 곳(자바스크립트 문자열 위치). 그런 줄이 아니면 null */
+function grayValueStart(p: FormParagraph): number | null {
+  if (!isGrayValueLine(p)) return null;
+  const run = p.runs.find((r) => isGray(r.color) && p.text.slice(r.start, r.end).trim() !== '');
+  return run ? run.start : null;
+}
 
 /** 아무것도 없는 빈 줄 */
 const isBlankLine = (p: FormParagraph): boolean =>
@@ -733,6 +741,8 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
     place: Pick<FormField, 'cell' | 'area'>;
     local: number[];
     row?: FormField['row'];
+    keep?: string;
+    cellGuides?: number[];
   }
   const pending: Pending[] = [];
   /** 채울 곳에 딸린 작성요령(앞 작성요령으로 퍼뜨리지 않는다) */
@@ -768,6 +778,9 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
     for (const g of local) ownedGuides.add(g);
     const first = chosen[0] as FormParagraph;
     const rows = repeated.get(t.number);
+    // 채울 때 남겨 둘 앞 글(글머리 줄, 또는 한 줄짜리 예시의 글머리와 공백)과, 이 칸에 든 이 칸의 작성요령 문단(채울 때 함께 지울 수 있다)
+    const keep = kind === 'bullet' ? first.text.trimStart() : kind === 'example' && chosen.length === 1 ? bulletLead(first.text) : '';
+    const cellGuides = info.paras.filter((p) => roleOf(p) === 'guide' && (guideOf.get(p.index) ?? []).some((g) => local.includes(g))).map((p) => p.index);
     const written = examples.length > 0 || kind === 'bullet' || kind === 'format' || kind === 'check';
     pending.push({
       first: Math.min(...info.paras.map((p) => p.index)),
@@ -778,6 +791,8 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
       place: first.cell ? { cell: first.cell } : first.area ? { area: first.area } : {},
       local,
       ...(rows?.has(c.row) ? { row: { table: t.number, row: c.row + 1 } } : {}),
+      ...(keep ? { keep } : {}),
+      ...(cellGuides.length > 0 ? { cellGuides } : {}),
     });
   }
 
@@ -840,7 +855,10 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
       // 보기 값이 든 줄은 쌍점 앞의 짧은 이름("2. 교부신청액 : 금4,000,000원")
       label = cleanLabel(colonName((/^[^:：]*[:：]/u.exec(p.text) ?? [''])[0]) ?? '');
     }
-    pending.push({ first: p.index, kind, label, current: r === 'input' ? '' : p.text.trim(), paragraphs: [p.index], place: p.cell ? { cell: p.cell } : p.area ? { area: p.area } : {}, local });
+    // 남겨 둘 앞 글: 글머리 줄은 글머리와 공백, "검정 이름·글머리 + 회색 값" 줄은 회색 값 앞까지, 그 밖의 예시는 글머리까지
+    const grayAt = kind === 'example' ? grayValueStart(p) : null;
+    const keep = kind === 'bullet' ? p.text.trimStart() : grayAt !== null ? p.text.slice(0, grayAt).trimStart() : kind === 'example' ? bulletLead(p.text) : '';
+    pending.push({ first: p.index, kind, label, current: r === 'input' ? '' : p.text.trim(), paragraphs: [p.index], place: p.cell ? { cell: p.cell } : p.area ? { area: p.area } : {}, local, ...(keep ? { keep } : {}) });
   }
 
   // 서술형 자리: 제목 줄 바로 아래의 이어진 빈 문단
@@ -927,7 +945,10 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
       const local = localGuides(between);
       for (const g of local) ownedGuides.add(g);
       const first = run[0] as FormParagraph;
-      pending.push({ first: first.index, kind: 'narrative', label: cleanLabel(title.para.text), current: '', paragraphs: run.map((p) => p.index), place: first.cell ? { cell: first.cell } : {}, local });
+      // 쪽을 감싼 큰 칸 안이면 제목과 빈 줄 사이의 작성요령은 같은 칸에 있다(채울 때 함께 지울 수 있다).
+      const frame = cellOfPara.get(first.index)?.cell;
+      const cellGuides = frame ? between.filter((p) => roleOf(p) === 'guide' && cellOfPara.get(p.index)?.cell === frame).map((p) => p.index) : [];
+      pending.push({ ...(cellGuides.length > 0 ? { cellGuides } : {}), first: first.index, kind: 'narrative', label: cleanLabel(title.para.text), current: '', paragraphs: run.map((p) => p.index), place: first.cell ? { cell: first.cell } : {}, local });
     }
   }
   pending.sort((a, b) => a.first - b.first);
@@ -1021,7 +1042,9 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
         current: f.current,
         paragraphs: f.paragraphs,
         ...f.place,
+        ...(f.keep ? { keep: f.keep } : {}),
         guides,
+        ...(f.cellGuides ? { cellGuides: f.cellGuides } : {}),
         ...(f.row ? { row: f.row } : {}),
       });
       fieldSinceAmbient = true;

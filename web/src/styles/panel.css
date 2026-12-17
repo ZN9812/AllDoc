@@ -478,6 +478,143 @@
   padding: 0 8px 8px;
 }
 
+/* 양식 채우기(W2): 카드 안의 입력칸·넣은 글 */
+.fm-sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fm-fillbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 0;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+}
+
+.fm-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--chrome);
+  overflow: hidden;
+}
+
+.fm-card > .fm-item {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.fm-card > .fm-item:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+.fm-pad {
+  padding: 9px 12px 0;
+}
+
+.fm-fill,
+.fm-done {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 12px 10px;
+}
+
+.fm-keep {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.fm-keep b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.fm-in {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  max-height: 50vh;
+  padding: 7px 10px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+}
+
+.fm-in::placeholder {
+  color: var(--muted);
+}
+
+.fm-in:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.fm-chk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.fm-chk input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.fm-act {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fm-fail {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fm-ok {
+  border-color: var(--ai);
+  color: var(--ai-ink);
+  background: var(--ai-bg);
+}
+
+.fm-given {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fm-orphans {
+  padding: 10px 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+}
+
 /* 변경 내역 */
 .ch-head {
   display: flex;

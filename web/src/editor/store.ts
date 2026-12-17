@@ -1,8 +1,11 @@
 import { create } from 'zustand';
-import { proposalParagraphs, type Criteria, type FormAnalysis, type Op, type Proposal, type StyleProfile } from '@alldoc/shared';
+import { proposalParagraphs, type Criteria, type FormAnalysis, type FormField, type FormFieldKind, type Op, type Proposal, type StyleProfile } from '@alldoc/shared';
 import type { ConsistencyResult } from '../ai/consistency';
 import type { EngineHandle, HighlightState, HighlightTarget, PagesApi, TexScope } from '../engines/types';
+import { rebaseAnalysis, rebaseUndo, shiftParagraph, type FieldFill, type FillUndo, type ParagraphShift } from '../forms/fill';
 import { toast } from '../state/toast';
+import { carryDrafts, cellGuidesOf, fieldKey, initialText, isBlankDraft, matchField, writtenText, type FillDraft, type OrphanDraft } from './formFill';
+import { fieldPlace, fieldTitle } from './formView';
 
 export type Tab = 'chat' | 'form' | 'format' | 'changes' | 'compile';
 export type ItemStatus = 'pending' | 'applied' | 'dismissed' | 'stale' | 'failed';
@@ -40,6 +43,56 @@ export interface FormState {
 }
 const FORM_IDLE: FormState = { status: 'idle', analysis: null, stale: false, error: null };
 
+/** 문서에 넣은 글 한 곳의 기록. 되돌리기에 쓸 것과, 되돌린 뒤 입력칸에 돌려줄 글을 들고 있다. */
+export interface FillRecord {
+  id: string;
+  /** 지금 분석 목록의 채울 곳 번호. 다시 분석하면 그 자리는 목록에 없으므로 null 이 된다. */
+  fieldId: string | null;
+  /** 다시 분석한 뒤 같은 칸을 찾을 열쇠 */
+  key: string | null;
+  label: string;
+  place: string;
+  kind: FormFieldKind;
+  /** 문서에 넣은 글 */
+  text: string;
+  /** 되돌리면 입력칸에 돌려줄 글 */
+  draft: FillDraft;
+  undo: FillUndo;
+  /** undoing: 되돌리는 중 */
+  status: 'done' | 'undoing';
+  /** 되돌리지 못한 이유 */
+  message: string | null;
+}
+
+/** 양식 채우기(W2) 상태: 쓰는 중인 글, 넣은 기록, 자리를 잃은 글 */
+export interface FillState {
+  /** 채울 곳 번호 -> 쓰는 중인 글(처음 상태와 같으면 담지 않는다) */
+  drafts: Record<string, FillDraft>;
+  /** 채울 곳 번호 -> 넣지 못한 이유 */
+  failures: Record<string, string>;
+  records: FillRecord[];
+  orphans: OrphanDraft[];
+  /** 넣거나 되돌리는 중 */
+  working: boolean;
+  /** 이 문서를 떠났다 돌아와 아직 다시 분석하지 않았을 때, drafts 의 번호가 가리키는 그때의 채울 곳들. 분석하면 같은 칸으로 이어 준다. */
+  left: FormField[] | null;
+}
+const FILL_IDLE: FillState = { drafts: {}, failures: {}, records: [], orphans: [], working: false, left: null };
+
+/** 앱 안에서 다른 화면으로 갔을 때 넣지 않은 글(문서 번호별). 이 창이 열려 있는 동안만 남는다. */
+const leftFills = new Map<string, Pick<FillState, 'drafts' | 'orphans' | 'left'>>();
+
+/** 아직 문서에 넣지 않은 글이 있는 채울 곳(쓴 글이 있고 넣은 기록이 없는 곳) */
+export function writtenFields(s: Pick<EditorState, 'form' | 'fill'>): FormField[] {
+  const fields = s.form.analysis?.fields;
+  if (!fields) return [];
+  const filled = new Set(s.fill.records.flatMap((r) => (r.fieldId ? [r.fieldId] : [])));
+  return fields.filter((f) => !filled.has(f.id) && writtenText(f, s.fill.drafts[f.id]) !== null);
+}
+export const selectWrittenCount = (s: Pick<EditorState, 'form' | 'fill'>): number => writtenFields(s).length;
+/** 문서에 넣지 않은 글(쓴 글, 자리를 잃은 글)이 있으면 창을 닫기 전에 물어야 한다 */
+export const selectUnsentFill = (s: Pick<EditorState, 'form' | 'fill'>): boolean => s.fill.orphans.length > 0 || s.fill.left !== null || selectWrittenCount(s) > 0;
+
 interface EditorState {
   engine: EngineHandle | null;
   pages: PagesApi | null;
@@ -58,6 +111,7 @@ interface EditorState {
   /** LaTeX 프로젝트에서 AI 에 보낼 범위 */
   texScope: TexScope;
   form: FormState;
+  fill: FillState;
   /** 문서가 바뀐 횟수(직접 편집·제안 적용·되돌리기). 양식 분석이 늦게 끝났을 때 그 사이 바뀌었는지 보는 데 쓴다. */
   docRev: number;
 
@@ -76,8 +130,21 @@ interface EditorState {
   setTexScope: (s: TexScope) => void;
   /** 양식 분석을 돌린다. 이미 도는 중이거나 편집기가 지원하지 않으면 아무 일도 하지 않는다. */
   runFormAnalysis: () => Promise<void>;
-  /** 문서가 바뀌었음을 알린다(편집기의 onDirty 와 제안 적용·되돌리기가 부른다). */
+  /** 문서가 바뀌었음을 알린다(편집기의 onDirty 와 제안 적용·되돌리기가 부른다). 우리가 양식을 채우는 동안에는 분석 결과를 낡은 것으로 만들지 않는다. */
   markDocChanged: () => void;
+  /** 채울 곳 하나에 쓰는 글을 바꾼다 */
+  setDraft: (field: FormField, change: Partial<FillDraft>) => void;
+  /** 쓴 글을 문서에 넣는다(채울 곳 번호들). 한 묶음으로 엔진에 맡기고 실패한 곳만 남긴다. */
+  fillFields: (ids: string[]) => Promise<void>;
+  /** 쓴 글을 모두 넣는다 */
+  fillAll: () => Promise<void>;
+  /** 넣은 글 한 곳을 되돌린다 */
+  undoFill: (recordId: string) => Promise<void>;
+  removeOrphan: (id: string) => void;
+  /** 이 문서를 떠나기 전에 넣지 않은 글을 담아 둔다 */
+  keepFill: (docId: string) => void;
+  /** 문서를 다시 열었을 때 담아 둔 글을 꺼낸다(편집기가 준비된 뒤에 부른다) */
+  bringFill: (docId: string) => void;
 
   addProposals: (ps: Proposal[]) => number;
   applyItem: (id: string) => Promise<void>;
@@ -133,6 +200,38 @@ export function rebaseGuards(items: ProposalItem[], skipId: string, ops: Op[], i
   });
 }
 
+const STALE_BY_FILL = '양식을 채우면서 이 글의 위치가 바뀌어 적용할 수 없어요. 다시 점검해 주세요.';
+const NO_REVERT_BY_FILL = '양식을 채우면서 이 글의 위치가 바뀌어 되돌릴 수 없어요. 문서에서 직접 고쳐 주세요.';
+
+/** 변경 목록의 문단 번호를 옮긴다. 하나라도 없어진 문단이면 null */
+export function shiftOps(ops: Op[], shifts: readonly ParagraphShift[]): Op[] | null {
+  const out: Op[] = [];
+  for (const op of ops) {
+    const at = shiftParagraph(op.paragraph, shifts);
+    if (at === null) return null;
+    out.push(at === op.paragraph ? op : { ...op, paragraph: at });
+  }
+  return out;
+}
+
+/**
+ * 우리가 양식을 채우거나 되돌려 문단 칸 번호가 밀렸을 때, 변경 내역의 제안도 같이 옮긴다(아직 안 넣은 제안의 변경, 적용한 제안의 되돌리기).
+ * 문단이 없어졌다면 그 제안은 낡은 것으로 한다.
+ */
+export function rebaseProposalItems(items: ProposalItem[], shifts: readonly ParagraphShift[]): ProposalItem[] {
+  if (shifts.length === 0) return items;
+  return items.map((it) => {
+    if (it.status === 'applied') {
+      if (!it.inverse) return it;
+      const inverse = shiftOps(it.inverse, shifts);
+      return inverse ? { ...it, inverse } : { ...it, inverse: null, message: NO_REVERT_BY_FILL };
+    }
+    const ops = shiftOps(it.proposal.ops, shifts);
+    if (ops) return { ...it, proposal: { ...it.proposal, ops } };
+    return { ...it, status: 'stale', message: STALE_BY_FILL };
+  });
+}
+
 const targetOf = (op: Op): HighlightTarget => (op.type === 'replaceText' ? { paragraph: op.paragraph, find: op.find } : { paragraph: op.paragraph });
 
 export function computeHighlights(items: ProposalItem[], focusId: string | null, flash: HighlightTarget[] = []): HighlightState {
@@ -173,11 +272,25 @@ const initial = {
   flashTargets: [] as HighlightTarget[],
   texScope: 'file' as TexScope,
   form: FORM_IDLE,
+  fill: FILL_IDLE,
   docRev: 0,
 };
 
 // 양식 분석 호출 번호. 편집기가 바뀌거나 화면을 떠나면 올려서 늦게 온 결과를 버린다.
 let formSeq = 0;
+// 우리가 양식을 채우거나 되돌리는 동안에는 엔진이 문서가 바뀌었다고 알려도 분석 결과를 낡은 것으로 만들지 않는다.
+let ownChange = 0;
+let recSeq = 0;
+
+/** 다시 분석한 결과가 왔을 때: 넣은 기록은 목록에서 떼고, 쓰던 글은 같은 칸으로 이어 주고, 못 이은 글은 자리를 잃은 글로 모은다. */
+function reanalyzed(fill: FillState, old: FormAnalysis | null, next: FormAnalysis): FillState {
+  const records = fill.records.map((r) => ({ ...r, fieldId: null }));
+  const from = old?.fields ?? fill.left;
+  if (!from) return { ...fill, records, failures: {} };
+  const skip = new Set(fill.records.flatMap((r) => (r.fieldId ? [r.fieldId] : [])));
+  const carried = carryDrafts(from, fill.drafts, next.fields, skip);
+  return { ...fill, records, failures: {}, left: null, drafts: carried.drafts, orphans: [...fill.orphans, ...carried.orphans] };
+}
 
 export const useEditor = create<EditorState>((set, get) => {
   const sync = () => {
@@ -199,7 +312,7 @@ export const useEditor = create<EditorState>((set, get) => {
       if (get().engine !== engine) {
         // 다른 문서(편집기)로 옮겨 가면 이전 분석 결과와 도는 중인 분석을 버린다.
         formSeq++;
-        set({ engine, form: FORM_IDLE, docRev: 0 });
+        set({ engine, form: FORM_IDLE, fill: FILL_IDLE, docRev: 0 });
       } else set({ engine });
       sync();
     },
@@ -217,7 +330,7 @@ export const useEditor = create<EditorState>((set, get) => {
 
     runFormAnalysis: async () => {
       const engine = get().engine;
-      if (!engine?.analyzeForm || get().form.status === 'running') return;
+      if (!engine?.analyzeForm || get().form.status === 'running' || get().fill.working) return;
       const token = ++formSeq;
       const startRev = get().docRev;
       set((s) => ({ form: { ...s.form, status: 'running', error: null } }));
@@ -225,7 +338,7 @@ export const useEditor = create<EditorState>((set, get) => {
         const analysis = await engine.analyzeForm();
         // 그 사이 다른 문서로 옮겼거나 화면을 떠났으면 버린다.
         if (token !== formSeq || get().engine !== engine) return;
-        set((s) => ({ form: { status: 'done', analysis, stale: s.docRev !== startRev, error: null } }));
+        set((s) => ({ form: { status: 'done', analysis, stale: s.docRev !== startRev, error: null }, fill: reanalyzed(s.fill, s.form.analysis, analysis) }));
       } catch (e) {
         if (token !== formSeq || get().engine !== engine) return;
         const message = e instanceof Error && e.message ? e.message : '양식을 분석하지 못했어요.';
@@ -237,8 +350,141 @@ export const useEditor = create<EditorState>((set, get) => {
     markDocChanged: () =>
       set((s) => ({
         docRev: s.docRev + 1,
-        form: s.form.status === 'done' && !s.form.stale ? { ...s.form, stale: true } : s.form,
+        form: ownChange === 0 && s.form.status === 'done' && !s.form.stale ? { ...s.form, stale: true } : s.form,
       })),
+
+    setDraft: (field, change) =>
+      set((s) => {
+        const prev = s.fill.drafts[field.id];
+        const next: FillDraft = { text: prev?.text ?? initialText(field), removeGuide: prev?.removeGuide ?? false, ...change };
+        const drafts = { ...s.fill.drafts };
+        if (isBlankDraft(field, next)) delete drafts[field.id];
+        else drafts[field.id] = next;
+        const failures = field.id in s.fill.failures ? Object.fromEntries(Object.entries(s.fill.failures).filter(([k]) => k !== field.id)) : s.fill.failures;
+        return { fill: { ...s.fill, drafts, failures } };
+      }),
+
+    removeOrphan: (id) => set((s) => ({ fill: { ...s.fill, orphans: s.fill.orphans.filter((o) => o.id !== id) } })),
+
+    keepFill: (docId) => {
+      const { form, fill } = get();
+      if (!selectUnsentFill(get())) {
+        leftFills.delete(docId);
+        return;
+      }
+      leftFills.set(docId, { drafts: fill.drafts, orphans: fill.orphans, left: form.analysis?.fields ?? fill.left });
+    },
+    bringFill: (docId) => {
+      const kept = leftFills.get(docId);
+      if (!kept) return;
+      leftFills.delete(docId);
+      // 넣을 글 없이 자리를 잃은 글만 있었으면 이어 줄 것이 없다.
+      const left = Object.keys(kept.drafts).length > 0 ? kept.left : null;
+      set((s) => ({ fill: { ...s.fill, drafts: left ? kept.drafts : {}, orphans: kept.orphans, left } }));
+    },
+
+    fillFields: (ids) =>
+      enqueue(async () => {
+        const st = get();
+        const engine = st.engine;
+        const analysis = st.form.analysis;
+        if (!engine?.fillForm || !analysis || st.form.stale || st.form.status === 'running' || st.fill.working) return;
+        const wanted = new Set(ids);
+        const filled = new Set(st.fill.records.flatMap((r) => (r.fieldId ? [r.fieldId] : [])));
+        const targets: Array<{ field: FormField; text: string; draft: FillDraft; fill: FieldFill }> = [];
+        for (const field of analysis.fields) {
+          if (!wanted.has(field.id) || filled.has(field.id)) continue;
+          const draft = st.fill.drafts[field.id];
+          const text = writtenText(field, draft);
+          if (!draft || text === null) continue;
+          targets.push({ field, text, draft, fill: { field, text, removeGuide: draft.removeGuide && cellGuidesOf(field).length > 0 } });
+        }
+        if (targets.length === 0) return;
+        set((s) => ({ fill: { ...s.fill, working: true, failures: Object.fromEntries(Object.entries(s.fill.failures).filter(([k]) => !wanted.has(k))) } }));
+        ownChange++;
+        let result: Awaited<ReturnType<NonNullable<EngineHandle['fillForm']>>>;
+        try {
+          result = await engine.fillForm(targets.map((t) => t.fill));
+        } catch (e) {
+          result = { ok: false, reason: 'failed', message: e instanceof Error && e.message ? e.message : '문서에 넣지 못했어요.' };
+        } finally {
+          ownChange--;
+        }
+        if (get().engine !== engine) return;
+        if (!result.ok) {
+          const failures = Object.fromEntries(targets.map((t) => [t.field.id, result.message]));
+          set((s) => ({ fill: { ...s.fill, working: false, failures: { ...s.fill.failures, ...failures } } }));
+          toast(result.message, 'error');
+          return;
+        }
+        const shifts = result.shifts;
+        const byId = new Map(result.results.map((r) => [r.id, r]));
+        let okCount = 0;
+        let bad = 0;
+        const added: FillRecord[] = [];
+        const failures: Record<string, string> = {};
+        for (const t of targets) {
+          const r = byId.get(t.field.id);
+          if (r?.ok) {
+            okCount++;
+            added.push({ id: `r${++recSeq}`, fieldId: t.field.id, key: fieldKey(t.field), label: fieldTitle(t.field), place: fieldPlace(t.field), kind: t.field.kind, text: t.text, draft: t.draft, undo: r.undo, status: 'done', message: null });
+          } else {
+            bad++;
+            failures[t.field.id] = r ? r.message : '엔진이 이 곳의 결과를 알려 주지 않았어요.';
+          }
+        }
+        // 넣은 글은 기록이 들고 있다(되돌리면 입력칸으로 돌아온다).
+        const given = new Set(added.map((r) => r.fieldId));
+        set((s) => ({
+          docRev: s.docRev + 1,
+          form: s.form.analysis ? { ...s.form, analysis: rebaseAnalysis(s.form.analysis, shifts) } : s.form,
+          items: rebaseProposalItems(s.items, shifts),
+          fill: { ...s.fill, working: false, drafts: Object.fromEntries(Object.entries(s.fill.drafts).filter(([k]) => !given.has(k))), failures: { ...s.fill.failures, ...failures }, records: [...s.fill.records.map((r) => ({ ...r, undo: rebaseUndo(r.undo, shifts) })), ...added] },
+        }));
+        sync();
+        toast(bad === 0 ? `${okCount}곳에 넣었어요.` : okCount === 0 ? `${bad}곳을 넣지 못했어요. 카드의 안내를 확인해 주세요.` : `${okCount}곳에 넣었고, ${bad}곳은 넣지 못했어요.`, bad === 0 ? 'info' : 'error');
+      }),
+
+    fillAll: () => get().fillFields(writtenFields(get()).map((f) => f.id)),
+
+    undoFill: (recordId) =>
+      enqueue(async () => {
+        const st = get();
+        const engine = st.engine;
+        const rec = st.fill.records.find((r) => r.id === recordId);
+        if (!engine?.undoFill || !rec || rec.status !== 'done' || st.fill.working || st.form.status === 'running') return;
+        const patchRec = (change: Partial<FillRecord>, fill?: Partial<FillState>) => set((s) => ({ fill: { ...s.fill, ...fill, records: s.fill.records.map((r) => (r.id === recordId ? { ...r, ...change } : r)) } }));
+        patchRec({ status: 'undoing', message: null }, { working: true });
+        ownChange++;
+        let result: Awaited<ReturnType<NonNullable<EngineHandle['undoFill']>>>;
+        try {
+          result = await engine.undoFill(rec.undo);
+        } catch (e) {
+          result = { ok: false, reason: 'failed', message: e instanceof Error && e.message ? e.message : '되돌리지 못했어요.' };
+        } finally {
+          ownChange--;
+        }
+        if (get().engine !== engine) return;
+        if (!result.ok) {
+          patchRec({ status: 'done', message: result.message }, { working: false });
+          toast(result.message, 'error');
+          return;
+        }
+        const shifts = result.shifts;
+        set((s) => {
+          const analysis = s.form.analysis ? rebaseAnalysis(s.form.analysis, shifts) : null;
+          const others = s.fill.records.filter((r) => r.id !== recordId).map((r) => ({ ...r, undo: rebaseUndo(r.undo, shifts) }));
+          // 되돌리면 쓰던 글이 입력칸에 그대로 돌아온다. 그 칸이 목록에 없으면 열쇠로 찾고, 못 찾으면 자리를 잃은 글로 둔다.
+          let fill: FillState = { ...s.fill, working: false, records: others };
+          const here = rec.fieldId && analysis?.fields.find((f) => f.id === rec.fieldId);
+          const target = here || (analysis ? matchField(rec.key, analysis.fields, analysis.fields) : null);
+          if (target && !fill.drafts[target.id]) fill = { ...fill, drafts: { ...fill.drafts, [target.id]: rec.draft } };
+          else fill = { ...fill, orphans: [...fill.orphans, { id: `o-${rec.id}`, label: rec.label, place: rec.place, text: rec.draft.text }] };
+          return { docRev: s.docRev + 1, form: analysis ? { ...s.form, analysis } : s.form, items: rebaseProposalItems(s.items, shifts), fill };
+        });
+        sync();
+        toast('되돌렸어요.');
+      }),
 
     addProposals: (ps) => {
       let added = 0;
@@ -293,7 +539,11 @@ export const useEditor = create<EditorState>((set, get) => {
       enqueue(async () => {
         const { engine, items } = get();
         const item = items.find((i) => i.proposal.id === id);
-        if (!engine || !item || item.status !== 'applied' || !item.inverse) return;
+        if (!engine || !item || item.status !== 'applied') return;
+        if (!item.inverse) {
+          patch(id, { message: item.message ?? NO_REVERT_BY_FILL });
+          return;
+        }
         const r = await engine.apply(item.inverse);
         if (r.ok) {
           set((st) => ({ items: rebaseGuards(st.items, id, item.inverse as Op[], r.inverse) }));

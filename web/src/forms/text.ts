@@ -78,6 +78,16 @@ export function isBulletOnly(text: string): boolean {
   return t.length > 0 && t.length <= 3 && /^[◦○●•∙·▪▫◆◇▶▷►\-–—ㅇo*＊]+$/u.test(t);
 }
 
+const BULLET_LEAD = /^[◦○●•∙·▪▫◆◇▶▷►\-–—ㅇ⁃‧․*＊]\s+/u;
+/** 글머리로 시작하는 줄("ㅇ (예) …", "• 재료비 …")의 글머리와 그 뒤 공백(앞 공백은 뺀다). 동그라미를 띄어 쓴 이름("○ ○ ○ 단체장")처럼 기호가 되풀이되면 글머리가 아니다. 없으면 빈 글 */
+export function bulletLead(text: string): string {
+  const t = text.trimStart();
+  const lead = BULLET_LEAD.exec(t)?.[0] ?? '';
+  return lead !== '' && lead.length < t.length && !t.slice(lead.length).startsWith(t[0] as string) ? lead : '';
+}
+/** 남겨 둘 앞 글(keep)이 글머리뿐인가 */
+export const isBulletKeep = (keep: string): boolean => isBulletOnly(keep) || BULLET_LEAD.exec(keep)?.[0] === keep;
+
 /**
  * 예시 글의 모양: 동그라미·영문 O 를 이어 쓴 이름(OO, ○○), 0 을 이어 쓴 숫자(00.00, 0000원, 00명), X 를 이어 쓴 연도(20XX),
  * 줄임표(…, ...: 되풀이 행의 "이하 같은 식으로" 자리). 숫자 속의 0(2000, 3,000,000)은 세지 않는다.

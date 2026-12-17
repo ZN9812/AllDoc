@@ -28,6 +28,8 @@ import {
 import { applyAtomic, stale, unsupported, type OneResult } from '../applyOps';
 import type { ApplyFailure, ApplyResult } from '../types';
 import type { FormFacts, FormParagraph, FormRun, FormTable } from '../../forms/facts';
+import type { FieldFill, FillResult, FillUndo, UndoResult } from '../../forms/fill';
+import { fillFields, undoField } from './fill';
 
 /** 코어 문서 객체 중 이 모듈이 쓰는 부분만 좁혀 둔 약속(시험에서는 진짜 코어를, 화면에서는 브라우저의 코어를 끼운다). */
 export interface HwpDocLike {
@@ -115,6 +117,22 @@ export interface HwpDocLike {
   /** 묶음 모드: 그 사이의 변경은 쪽 나누기 계산을 건너뛰고, 끝낼 때 한 번만 한다(큰 문서에서 수백 배 빠르다). */
   beginBatch?(): string;
   endBatch?(): string;
+
+  // 양식 채우기(fill.ts)가 쓰는 것: 문단 나누기·합치기(합치기가 돌려주는 removedParaMeta 를 나누기에 넘기면 지운 문단의 모양을 되살린다),
+  // 글자·문단 모양 번호를 그대로 입히기, 문단 스타일 읽기, 문서 전체 스냅숏(실패했을 때 묶음 전으로 돌리는 데만 쓴다)
+  deleteText(section: number, para: number, offset: number, count: number): string;
+  splitParagraph(section: number, para: number, offset: number, removedParaMeta?: string | null): string;
+  mergeParagraph(section: number, para: number): string;
+  splitParagraphInCellByPath(section: number, parentPara: number, pathJson: string, offset: number, removedParaMeta?: string | null): string;
+  mergeParagraphInCellByPath(section: number, parentPara: number, pathJson: string): string;
+  setCharShapeId(section: number, para: number, start: number, end: number, charShapeId: number): string;
+  setParaShapeId(section: number, para: number, paraShapeId: number): string;
+  setCellParaShapeId(section: number, parentPara: number, control: number, cell: number, cellPara: number, paraShapeId: number): string;
+  getStyleAt(section: number, para: number): string;
+  getCellStyleAt(section: number, parentPara: number, control: number, cell: number, cellPara: number): string;
+  saveSnapshot(): number;
+  restoreSnapshot(id: number): string;
+  discardSnapshot(id: number): void;
 }
 
 export interface ExportReportLike {
@@ -132,14 +150,14 @@ export interface CellStep {
   cellParaIndex: number;
 }
 
-interface BodySlot {
+export interface BodySlot {
   kind: 'body';
   sec: number;
   para: number;
 }
 
 /** 표 칸·글상자 안 문단 칸이 함께 가진 것: 코어의 경로 함수로 읽고 고친다. */
-interface PathSlotBase {
+export interface PathSlotBase {
   sec: number;
   /** 가장 바깥 표·글상자가 놓인 본문 문단(구역 안 번호) */
   host: number;
@@ -151,7 +169,7 @@ interface PathSlotBase {
 }
 
 /** 표 칸 안의 문단(글상자 안의 표 칸은 아래 BoxSlot 이다) */
-interface CellSlot extends PathSlotBase {
+export interface CellSlot extends PathSlotBase {
   kind: 'cell';
   place: CellPlace;
 }
@@ -160,7 +178,7 @@ interface CellSlot extends PathSlotBase {
  * 글상자 안의 문단. 글상자가 표 칸 안이나 다른 글상자 안에 놓였어도, 글상자 안에 놓인 표의 칸이어도 같다(위치는 가장 안쪽 글상자의 번호로만 말한다).
  * 글상자 번호는 문서 순서로 센다(글이 없는 글상자도 센다).
  */
-interface BoxSlot extends PathSlotBase {
+export interface BoxSlot extends PathSlotBase {
   kind: 'box';
   place: AreaPlace;
   /** 가장 안쪽 목록이 글상자인가(아니면 글상자 안에 놓인 표의 칸이다) */
@@ -172,17 +190,17 @@ interface BoxSlot extends PathSlotBase {
  * (본문 문단에 바로 놓인 표만. 이때 path 는 [{표 컨트롤 번호, 65534, 캡션 문단 번호}] 한 단계이고 경로 함수는 쓰지 못한다).
  * 번호는 그림 캡션이면 "캡션이 달린 그림"을 문서 순서로 센 번호, 표 캡션이면 표 번호(표 칸 위치 문구와 같은 번호)다.
  */
-interface CaptionSlot extends PathSlotBase {
+export interface CaptionSlot extends PathSlotBase {
   kind: 'caption';
   place: AreaPlace;
   /** 표 캡션인가(아니면 그림 캡션) */
   isTable: boolean;
 }
 
-type PathSlot = CellSlot | BoxSlot | CaptionSlot;
+export type PathSlot = CellSlot | BoxSlot | CaptionSlot;
 
 /** 머리말·꼬리말 안의 문단 */
-interface HfSlot {
+export interface HfSlot {
   kind: 'hf';
   sec: number;
   isHeader: boolean;
@@ -196,7 +214,7 @@ interface HfSlot {
 }
 
 /** 각주·미주 안의 문단 */
-interface NoteSlot {
+export interface NoteSlot {
   kind: 'note';
   sec: number;
   /** 이 각주를 단 본문 문단(구역 안 번호) */
@@ -208,10 +226,10 @@ interface NoteSlot {
   place: AreaPlace;
 }
 
-type Slot = BodySlot | CellSlot | BoxSlot | CaptionSlot | HfSlot | NoteSlot;
+export type Slot = BodySlot | CellSlot | BoxSlot | CaptionSlot | HfSlot | NoteSlot;
 
 /** 문단 칸을 만들며 함께 적어 둔 표 하나(양식 분석용). owner 는 표가 놓인 문단 칸이다. */
-interface TableRecord {
+export interface TableRecord {
   number: number;
   depth: number;
   owner: Slot;
@@ -228,13 +246,31 @@ interface TableRecord {
  * 문단 칸을 만들며 함께 적어 둔 표·글상자가 아닌 개체(양식 분석이 그림을 세는 데 쓴다). owner 는 개체가 놓인 문단 칸이다.
  * 글 캡션이 달린 그림은 만들 때 이미 그림인 줄 안다. 나머지는 구역 설정·직선 같은 것도 섞여 있어서, 그림인지는 필요할 때(양식 분석) 가린다.
  */
-interface ObjectRecord {
+export interface ObjectRecord {
   owner: Slot;
   sec: number;
   host: number;
   paragraphPath: CellStep[];
   control: number;
   picture: boolean | null;
+}
+
+/**
+ * 양식 채우기(fill.ts)에 내주는 모델 속: 문서 객체와, 채우며 문단이 늘고 줄 때 함께 고쳐 둘 문단 칸 목록·표·개체 기록.
+ * 문단 칸 목록은 채울 곳마다 다시 만들지 않고 fill.ts 가 그 자리에서 고친다.
+ */
+export interface FillHost {
+  readonly doc: HwpDocLike;
+  /** 문단 칸 목록(고칠 수 있는 그 배열 자체). 처음이면 문서에서 만든다. */
+  slots(): Slot[];
+  tables(): TableRecord[];
+  objects(): ObjectRecord[];
+  /** 구역 안 본문 문단마다 컨트롤(표·그림·구역 설정 등)이 들었는가. 처음 부를 때 읽고, 채우기가 본문 문단을 늘리고 줄일 때 fill.ts 가 함께 고친다. */
+  bodyControls(sec: number): boolean[];
+  /** 본문 문단 수가 바뀌었다: 컨트롤 목록(getControls)을 다음에 다시 읽는다. */
+  bodyChanged(): void;
+  /** 모든 기억을 버린다(스냅숏으로 문서를 되돌린 뒤). 다음에 문서에서 다시 만든다. */
+  reset(): void;
 }
 
 /**
@@ -394,6 +430,8 @@ export class HwpModel {
   /** 문단 칸을 만들며 적어 둔 표와 그 밖의 개체(양식 분석용. summarize 는 쓰지 않는다) */
   private tableRecords: TableRecord[] = [];
   private objectRecords: ObjectRecord[] = [];
+  /** 구역별로 본문 문단에 컨트롤이 들었는지(양식 채우기가 자리를 확인하는 데 쓴다. FillHost.bodyControls) */
+  private bodyControlMemo = new Map<number, boolean[]>();
 
   constructor(
     private readonly doc: HwpDocLike,
@@ -728,6 +766,32 @@ export class HwpModel {
       noteParagraphs: count('note'),
       unreadableNotes: this.unreadableNotes,
     };
+  }
+
+  /**
+   * 문단 칸마다 글, 글자마다 글자 모양 번호(빈 문단이면 그 문단의 글자 모양 번호 하나. 읽지 못하면 -1), 문단 모양 번호(읽지 못하면 null). 시험·진단용
+   * (양식 채우기를 되돌린 뒤 넣기 전과 같은지 본다).
+   */
+  shapeDump(): Array<{ text: string; chars: number[]; para: number | null }> {
+    return this.slotList().map((slot) => {
+      const text = slot.kind === 'caption' ? this.cellRaw(slot) : this.text(slot);
+      const chars: number[] = [];
+      for (let k = 0; k < Math.max(codePointLength(text), 1); k++) {
+        try {
+          chars.push(this.charProps(slot, k)?.charShapeId ?? -1);
+        } catch {
+          chars.push(-1);
+        }
+      }
+      let para: number | null = null;
+      try {
+        const id = (this.paraProps(slot) as { paraShapeId?: unknown } | null)?.paraShapeId;
+        para = typeof id === 'number' ? id : null;
+      } catch {
+        para = null;
+      }
+      return { text, chars, para };
+    });
   }
 
   private locate(index: number): Slot | null {
@@ -1408,6 +1472,55 @@ export class HwpModel {
       return failed('한글 편집기가 문단 서식을 예상과 다르게 바꿔서 변경을 취소했어요.');
     }
     return { ok: true, inverse: { type: 'setParaStyle', paragraph: op.paragraph, style: undo, guard: textGuard(cur) } };
+  }
+
+  // ───────────────────────── 양식 채우기(fill.ts) ─────────────────────────
+
+  /** 채울 곳마다 글을 넣는다. 한 곳은 전부 되거나 전혀 안 되고, 실패한 곳만 빼고 나머지를 넣는다(규칙은 fill.ts 맨 위). */
+  fillForm(fills: FieldFill[]): FillResult {
+    return fillFields(this.fillHost(), fills);
+  }
+
+  /** fillForm 으로 넣은 한 곳을 되돌린다. 그 사이 그 자리가 바뀌었으면 문서를 건드리지 않고 stale 이다. */
+  undoFill(undo: FillUndo): UndoResult {
+    return undoField(this.fillHost(), undo);
+  }
+
+  private fillHost(): FillHost {
+    return {
+      doc: this.doc,
+      slots: () => this.slotList(),
+      tables: () => this.tableRecords,
+      objects: () => this.objectRecords,
+      bodyControls: (sec) => {
+        let flags = this.bodyControlMemo.get(sec);
+        if (!flags) {
+          flags = [];
+          for (let p = 0; p < this.doc.getParagraphCount(sec); p++) {
+            let has = true; // 읽지 못하면 컨트롤이 있다고 본다(그 문단은 건드리지 않는다)
+            try {
+              const raw = JSON.parse(this.doc.getControlTextPositions(sec, p)) as unknown;
+              has = !Array.isArray(raw) || raw.length > 0;
+            } catch {
+              // 위와 같다
+            }
+            flags.push(has);
+          }
+          this.bodyControlMemo.set(sec, flags);
+        }
+        return flags;
+      },
+      bodyChanged: () => {
+        this.controlMemo = undefined;
+      },
+      reset: () => {
+        this.slots = null;
+        this.controlMemo = undefined;
+        this.bodyControlMemo.clear();
+        this.tableRecords = [];
+        this.objectRecords = [];
+      },
+    };
   }
 
   /** 지금 상태를 파일로 만든다. 손실이 있으면 lossCount 가 0 보다 크다. */

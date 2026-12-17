@@ -1,4 +1,5 @@
 import type { DocKind, DocSummary, FormAnalysis, Op } from '@alldoc/shared';
+import type { FieldFill, FillResult, FillUndo, UndoResult } from '../forms/fill';
 
 /** 왼쪽 쪽 목록에 필요한 것. 엔진이 쪽을 알려 준다. */
 export interface PagesApi {
@@ -57,6 +58,10 @@ export interface EngineHandle {
   summarize(opts?: SummarizeOptions): Promise<DocSummary>;
   /** 양식 분석: 채울 곳·작성요령·규격을 찾는다. 문서를 바꾸지 않는다. 지원하지 않는 편집기에는 없다(지금은 한글만). */
   analyzeForm?(): Promise<FormAnalysis>;
+  /** 양식 채우기: 채울 곳마다 글을 넣는다(여러 줄이면 문단을 늘린다). 한 곳은 전부 되거나 전혀 안 되고, 실패한 곳만 빼고 나머지를 넣는다. */
+  fillForm?(fills: FieldFill[]): Promise<FillResult>;
+  /** fillForm 으로 넣은 한 곳을 되돌린다. 그 뒤 그 자리를 고쳤으면 문서를 건드리지 않고 stale 로 알린다. */
+  undoFill?(undo: FillUndo): Promise<UndoResult>;
   /** 변경을 한 묶음으로 적용한다. 하나라도 실패하면 모두 되돌리고 실패를 돌려준다. */
   apply(ops: Op[]): Promise<ApplyResult>;
   setHighlights(state: HighlightState): void;
@@ -64,7 +69,7 @@ export interface EngineHandle {
   reveal?(target: HighlightTarget): void;
   /** 방금 내려받은 저장본을 이 브라우저에 보관했음을 편집기에 알린다(편집기 안의 "저장 안 됨" 표시와 복구 임시본을 정리하는 데 쓴다). */
   markSaved?(): Promise<void>;
-  /** 화면을 떠나기 직전에 부른다. 하던 변경(적용)이 끝나기를 기다리고, 아직 알리지 않은 변경이 있으면 onDirty 로 알린다. 변경을 바로 알리는 편집기는 없다. */
+  /** 화면을 떠나기 직전에 부른다. 하던 변경(채우기·적용)이 끝나기를 기다리고, 아직 알리지 않은 변경이 있으면 onDirty 로 알린다. 변경을 바로 알리는 편집기는 없다. */
   settle?(): Promise<void>;
   /**
    * 자동 저장. 있으면 화면(EditorPage)이 getBlob + saveWorking 대신 이것을 부른다(LaTeX 프로젝트는 바뀐 파일만 저장한다).
@@ -78,6 +83,8 @@ export interface LoadedDoc {
   name: string;
   kind: DocKind;
   blob: Blob;
+  /** 처음 연 파일 그대로(채우다 만 양식을 다시 분석할 때 기준으로 쓴다) */
+  original?: Blob;
 }
 
 export interface EngineProps {

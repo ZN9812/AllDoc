@@ -16,6 +16,8 @@ export type FormFieldKind = (typeof FORM_FIELD_KINDS)[number];
 export interface FormField {
   /** 이 분석 안에서만 쓰는 이름(문서 순서: f1, f2, …) */
   id: string;
+  /** 처음 연 원본의 분석에서 이 채울 곳의 id. 채우다 다시 분석해도 같은 곳이면 같다. 원본에 없던 곳이면 없다. */
+  origin?: string;
   kind: FormFieldKind;
   /** 항목 이름. 표에서는 행 이름들과 열 이름들을 바깥 단계부터 " · " 로 잇는다. 서술형 자리는 바로 위 제목이다. 찾지 못하면 빈 글(지어내지 않는다). */
   label: string;
@@ -29,6 +31,13 @@ export interface FormField {
   paragraphs: number[];
   cell?: CellPlace;
   area?: AreaPlace;
+  /**
+   * 첫 문단 앞쪽에서 값이 아니라 남겨 둘 글(글머리 "◦ ", 이름 "2. 교부신청액 : "). 채울 때 이 글은 두고 그 뒤만 바꾼다. 없으면 문단 전체가 값 자리다.
+   * 첫 문단 글에서 앞 공백을 뺀 뒤의 앞쪽이다(앞 공백은 문서에 그대로 남는다). 글머리 줄, 글머리가 붙은 한 줄짜리 예시, 본문의 "검정 이름·글머리 + 회색 값" 줄에만 있다.
+   */
+  keep?: string;
+  /** 이 칸과 같은 표 칸 안에 든, 이 칸의 작성요령(guides) 문단 번호. 채울 때 함께 지울 수 있다. 없으면 이 필드가 없다. */
+  cellGuides?: number[];
   /** 이 칸에 해당하는 작성요령(FormGuide.id) */
   guides: string[];
   /** 같은 모양의 행이 되풀이되는 표에 든 칸이면 그 표 번호와 행 번호(1부터). 화면이 행으로 묶어 보여 준다. */
