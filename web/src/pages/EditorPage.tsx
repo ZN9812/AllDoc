@@ -9,6 +9,7 @@ import { useEditor } from '../editor/store';
 import { engineFor } from '../engines/registry';
 import type { EngineHandle, LoadedDoc, PagesApi } from '../engines/types';
 import { getDoc, isQuotaError, saveWorking, touchOpened } from '../lib/docs';
+import { beforeLeaving } from '../lib/leaving';
 import { useTitle } from '../lib/useTitle';
 import { toast } from '../state/toast';
 
@@ -98,6 +99,16 @@ export default function EditorPage({ id }: { id: string }) {
   const onReady = useCallback((h: EngineHandle) => useEditor.getState().setEngine(h), []);
   const onPages = useCallback((p: PagesApi | null) => useEditor.getState().setPages(p), []);
   const onNotice = useCallback((message: string) => toast(message), []);
+
+  // 다른 화면으로 갈 때: 아직 알리지 않은 변경까지 확인해 저장을 끝낸 뒤에 화면이 바뀐다.
+  useEffect(
+    () =>
+      beforeLeaving(async () => {
+        await useEditor.getState().engine?.settle?.().catch(() => undefined);
+        await flush();
+      }),
+    [flush],
+  );
 
   // 탭을 닫거나 숨길 때, 화면을 떠날 때 마지막 변경을 저장한다.
   useEffect(() => {

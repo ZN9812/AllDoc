@@ -4,6 +4,7 @@ import ConsentDialog from './components/ConsentDialog';
 import InviteLoginDialog from './components/InviteLoginDialog';
 import TermsDialog from './components/TermsDialog';
 import Toaster from './components/Toaster';
+import { useSettledLocation } from './lib/leaving';
 import { applyTheme } from './lib/theme';
 import { useTitle } from './lib/useTitle';
 import EditorPage from './pages/EditorPage';
@@ -63,6 +64,23 @@ function LoginNotice() {
   return null;
 }
 
+/** 주소에 맞는 화면. 편집 화면을 떠날 때는 저장이 끝난 뒤에 바뀐다(lib/leaving.ts). */
+function Pages() {
+  const location = useSettledLocation();
+  return (
+    <Routes location={location}>
+      <Route path="/" element={<HomePage />} />
+      <Route path="/docs" element={<MyDocsPage />} />
+      <Route path="/settings" element={<SettingsPage />} />
+      <Route path="/edit/:id" element={<EditorRoute />} />
+      <Route path="/terms" element={<PolicyPage name="terms" />} />
+      <Route path="/privacy" element={<PolicyPage name="privacy" />} />
+      <Route path="/refund" element={<PolicyPage name="refund" />} />
+      <Route path="*" element={<NotFound />} />
+    </Routes>
+  );
+}
+
 export default function App() {
   const theme = useSettings((s) => s.theme);
   const refreshAuth = useAuth((s) => s.refresh);
@@ -85,16 +103,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <LoginNotice />
-      <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/docs" element={<MyDocsPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="/edit/:id" element={<EditorRoute />} />
-        <Route path="/terms" element={<PolicyPage name="terms" />} />
-        <Route path="/privacy" element={<PolicyPage name="privacy" />} />
-        <Route path="/refund" element={<PolicyPage name="refund" />} />
-        <Route path="*" element={<NotFound />} />
-      </Routes>
+      <Pages />
       <Toaster />
       <ConsentDialog />
       <TermsDialog />

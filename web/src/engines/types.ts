@@ -64,6 +64,8 @@ export interface EngineHandle {
   reveal?(target: HighlightTarget): void;
   /** 방금 내려받은 저장본을 이 브라우저에 보관했음을 편집기에 알린다(편집기 안의 "저장 안 됨" 표시와 복구 임시본을 정리하는 데 쓴다). */
   markSaved?(): Promise<void>;
+  /** 화면을 떠나기 직전에 부른다. 하던 변경(적용)이 끝나기를 기다리고, 아직 알리지 않은 변경이 있으면 onDirty 로 알린다. 변경을 바로 알리는 편집기는 없다. */
+  settle?(): Promise<void>;
   /**
    * 자동 저장. 있으면 화면(EditorPage)이 getBlob + saveWorking 대신 이것을 부른다(LaTeX 프로젝트는 바뀐 파일만 저장한다).
    * 부르는 즉시 저장할 내용을 잡아 두어야 한다(엔진이 닫힌 뒤에도 저장되도록).

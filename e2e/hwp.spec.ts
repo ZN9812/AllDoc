@@ -53,6 +53,19 @@ test.describe('한글(HWP·HWPX) 문서', () => {
     expect(readHwp(file.bytes).map((p) => p.sizePt)).toEqual([18, 10, 10, 13, 10]);
   });
 
+  test('편집기에서 글을 치고 바로 홈으로 가도 저장되어, 다시 열면 그 글이 있다', async ({ page }) => {
+    await openFile(page, makeHwp('hwp', 'leave.hwp'));
+    const box = await page.locator('.hwp-host iframe').boundingBox();
+    await page.mouse.click((box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + 330);
+    await page.waitForTimeout(1500); // 편집기가 캐럿을 놓을 때까지
+    await page.keyboard.type('ZZZ');
+    await page.getByRole('link', { name: 'AllDoc 홈' }).click();
+    await page.getByRole('link', { name: /leave/ }).first().click();
+    await expect(studio(page).locator('canvas.document-page-canvas').first()).toBeVisible({ timeout: 30_000 });
+    const file = await downloadAs(page, /^HWP로 내려받기/);
+    expect(readHwp(file.bytes).map((p) => p.text).join('\n')).toContain('ZZZ');
+  });
+
   test('AI 제안(맞춤법)을 전체 적용하면 같은 문단의 제안도 모두 적용되고 파일에 반영된다', async ({ page }) => {
     await loginAs(page);
     await openFile(page, makeHwp('hwp'));

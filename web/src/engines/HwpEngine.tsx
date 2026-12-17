@@ -4,7 +4,7 @@ import { areaLabel, areaName, KIND_MIME, type AreaPlace } from '@alldoc/shared';
 import { analyzeForm } from '../forms/analyze';
 import { loadHwpCore } from './hwp/core';
 import { HwpModel, type CellFocus, type HwpFormat } from './hwp/model';
-import type { ApplyFailure, EngineHandle, EngineProps, ExportOption } from './types';
+import type { ApplyFailure, ApplyResult, EngineHandle, EngineProps, ExportOption } from './types';
 
 /** 우리 서버가 내려주는 한글 편집기(rhwp-studio). 빌드 때 web/public/rhwp-studio 로 들어간다. */
 const STUDIO_BASE = `${import.meta.env.BASE_URL}rhwp-studio/`;
@@ -91,6 +91,8 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
     let timer: number | undefined;
     /** AI 변경을 적용하는 동안에는 편집기를 건드리지 않는다(자동 저장 확인도 쉰다). */
     let busyNow = false;
+    /** 하고 있는 변경(적용). 화면을 떠나기 전에 끝나기를 기다린다. */
+    let working: Promise<unknown> = Promise.resolve();
 
     const stateOf = async (): Promise<StudioState> => {
       const st = await (studio as RhwpEditor).getDocumentState();
@@ -185,32 +187,36 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
           summarize: async () => (await sync()).summarize(),
           // 양식 분석: 문서를 고치지 않고 읽기만 한다(AI 호출 없음).
           analyzeForm: async () => analyzeForm((await sync()).formFacts()),
-          apply: async (ops) => {
-            busyNow = true;
-            setBusy('AI 변경을 적용하는 중…');
-            try {
-              const m = await sync();
-              const r = await m.apply(ops);
-              if (!r.ok) return r;
-              // 편집기에 반영하기 전에, 저장했을 때 빠지는 요소가 없는지 확인한다. 있으면 문서를 건드리지 않는다.
-              const out = m.exportBytes();
-              if (out.lossCount > 0) {
-                await m.apply(r.inverse);
-                return failed(`이 문서는 AI 변경을 안전하게 저장할 수 없어요(보존되지 않는 요소 ${out.lossCount}개). 문서에서 직접 고쳐 주세요.`);
+          apply: (ops) => {
+            const run = (async (): Promise<ApplyResult> => {
+              busyNow = true;
+              setBusy('AI 변경을 적용하는 중…');
+              try {
+                const m = await sync();
+                const r = await m.apply(ops);
+                if (!r.ok) return r;
+                // 편집기에 반영하기 전에, 저장했을 때 빠지는 요소가 없는지 확인한다. 있으면 문서를 건드리지 않는다.
+                const out = m.exportBytes();
+                if (out.lossCount > 0) {
+                  await m.apply(r.inverse);
+                  return failed(`이 문서는 AI 변경을 안전하게 저장할 수 없어요(보존되지 않는 요소 ${out.lossCount}개). 문서에서 직접 고쳐 주세요.`);
+                }
+                await (studio as RhwpEditor).loadFile(out.bytes, doc.name, { skipUnsavedGuard: true, suppressDialogs: true });
+                const now = await stateOf();
+                modelState = now;
+                seen = now;
+                onDirty();
+                return r;
+              } catch (e) {
+                modelState = null; // 편집기와 어긋났을 수 있으니 다음에 편집기에서 다시 읽는다.
+                return failed(e instanceof Error ? e.message : '편집기에 반영하지 못했어요.');
+              } finally {
+                busyNow = false;
+                setBusy(null);
               }
-              await (studio as RhwpEditor).loadFile(out.bytes, doc.name, { skipUnsavedGuard: true, suppressDialogs: true });
-              const now = await stateOf();
-              modelState = now;
-              seen = now;
-              onDirty();
-              return r;
-            } catch (e) {
-              modelState = null; // 편집기와 어긋났을 수 있으니 다음에 편집기에서 다시 읽는다.
-              return failed(e instanceof Error ? e.message : '편집기에 반영하지 못했어요.');
-            } finally {
-              busyNow = false;
-              setBusy(null);
-            }
+            })();
+            working = run;
+            return run;
           },
           // 편집기 화면은 별도 문서(iframe)라서 AI 가 고칠 곳을 문서 위에 겹쳐 표시하지는 못한다. 변경 내역 카드로 확인하고,
           // "문서에서 보기"를 누르면 편집기가 그 문단으로 이동한다.
@@ -259,6 +265,13 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
           },
           markSaved: async () => {
             await (studio as RhwpEditor).notifySaved(doc.name);
+          },
+          settle: async () => {
+            await working;
+            const now = await stateOf();
+            if (!alive || same(seen, now)) return;
+            seen = now;
+            onDirty();
           },
         };
         onReady(handle);
