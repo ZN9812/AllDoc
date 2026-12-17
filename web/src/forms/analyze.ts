@@ -66,6 +66,7 @@
 // - 되풀이 행: 이름 칸이 없고 칸 모양이 같은 행이 둘 이상 이어지면, 그 행의 칸에 표 번호와 행 번호를 붙인다.
 import type { FormAnalysis, FormField, FormFieldKind, FormGuide, FormRule } from '@alldoc/shared';
 import type { FormFacts, FormParagraph, FormTable, FormTableCell } from './facts';
+import { boxMark } from './choices';
 import { readRules, type RuleSource } from './rules';
 import {
   BOX_START,
@@ -1033,7 +1034,9 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
       }
     }
     for (const f of fieldsAt.get(p.index) ?? []) {
-      const guides = [...new Set([...f.local, ...ambient])].sort((a, b) => a - b).map((n) => `g${n + 1}`);
+      const numbers = [...new Set([...f.local, ...ambient])].sort((a, b) => a - b);
+      const guides = numbers.map((n) => `g${n + 1}`);
+      const mark = f.kind === 'check' ? boxMark(f.current, numbers.map((n) => guideTexts[n]?.lines.join('\n') ?? '')) : null;
       fields.push({
         id: `f${fields.length + 1}`,
         kind: f.kind,
@@ -1043,6 +1046,7 @@ export function analyzeForm(facts: FormFacts): FormAnalysis {
         paragraphs: f.paragraphs,
         ...f.place,
         ...(f.keep ? { keep: f.keep } : {}),
+        ...(mark ? { mark } : {}),
         guides,
         ...(f.cellGuides ? { cellGuides: f.cellGuides } : {}),
         ...(f.row ? { row: f.row } : {}),

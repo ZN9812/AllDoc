@@ -191,11 +191,11 @@ describe('양식 채우기: 빈 칸', () => {
     expect(paras(model).find((x) => x.index === p)?.text).toBe('앞');
   });
 
-  it('그림 자리·고르는 칸은 unsupported', () => {
+  it('그림 자리는 unsupported', () => {
     const { model } = openTable(spec);
     const [p] = cellParas(model, 0, 1);
-    const r = ok(model.fillForm([fill(field('image', [p as number], ''), '값'), fill(field('check', [p as number], ''), '값')]));
-    expect(r.results.map((x) => (x.ok ? 'ok' : x.reason))).toEqual(['unsupported', 'unsupported']);
+    const r = ok(model.fillForm([fill(field('image', [p as number], ''), '값')]));
+    expect(r.results.map((x) => (x.ok ? 'ok' : x.reason))).toEqual(['unsupported']);
   });
 
   it('표가 든 칸 문단에는 넣지 않는다(unsupported)', () => {
@@ -359,6 +359,72 @@ describe('양식 채우기: 글머리·서술형', () => {
     const { model } = openSample(['', '끝']);
     const r = ok(model.fillForm([fill(field('narrative', [0], ''), '값')]));
     expect(r.results[0]).toMatchObject({ ok: false, reason: 'unsupported' });
+  });
+});
+
+describe('양식 채우기: 고르는 칸', () => {
+  const pick = (f: FormField, choices: Record<number, string>): FieldFill => ({ field: f, text: '', choices, removeGuide: false });
+  const texts = (model: HwpModel, row: number): string[] => cellParas(model, row, 1).map((i) => paras(model)[i]?.text ?? '');
+  /** 글자마다 모양 번호 */
+  const ids = (model: HwpModel, index: number): number[] => [...(paras(model)[index]?.text ?? '')].map((_, k) => charAt(model, index, k).id);
+
+  for (const format of ['hwp', 'hwpx'] as const) {
+    it(`${format}: 네모·네모 괄호·둥근 괄호에 표시하고, 저장해도 남고, 되돌리면 처음과 같다`, () => {
+      const { doc, model } = openTable(
+        { before: ['제목'], cells: [['동의', '□ 동의      □ 동의하지 않음'], ['단계', '기초[  ] 응용[  ]'], ['성숙도', 'x']], after: ['끝'] },
+        { 5: { lines: ['착수시점 기준(   )  ', '종료시점 목표(   ) '] } },
+        format,
+      );
+      const original = model.shapeDump();
+      const fields = analyzeForm(model.formFacts()).fields;
+      expect(fields.map((f) => f.kind)).toEqual(['check', 'check', 'check']);
+      const r = ok(model.fillForm([pick(fields[0] as FormField, { 1: '■' }), pick(fields[1] as FormField, { 0: '√', 1: '√' }), pick(fields[2] as FormField, { 1: '7' })]));
+      const undos = r.results.map((x) => done(x).undo);
+      expect(r.shifts).toEqual([]);
+      const again = reopen(model, format);
+      expect([0, 1, 2].map((row) => texts(again, row))).toEqual([['□ 동의      ■ 동의하지 않음'], ['기초[√] 응용[√]'], ['착수시점 기준(   )  ', '종료시점 목표(7) ']]);
+      expect(again.shapeDump()).toEqual(model.shapeDump());
+      expectConsistent(model, doc, format);
+      for (const k of [1, 2, 0]) expect(model.undoFill(undos[k] as FillUndo).ok).toBe(true);
+      expect(model.shapeDump()).toEqual(original);
+      expect(reopen(model, format).shapeDump()).toEqual(original);
+    });
+  }
+
+  it('표시한 글자는 검정이고, 표시 사이에 있는 글의 모양은 그대로다', () => {
+    const { model } = openTable({ cells: [['분야', 'x']] }, { 1: { lines: ['□ 가나 □ 다라 □ 마바'], props: [BLUE] } });
+    const [p] = cellParas(model, 0, 1) as [number];
+    const before = ids(model, p);
+    const f = field('check', [p], '□ 가나 □ 다라 □ 마바');
+    done(ok(model.fillForm([pick(f, { 0: '■', 2: '■' })])).results[0]);
+    expect(paras(model)[p]?.text).toBe('■ 가나 □ 다라 ■ 마바');
+    for (const k of [0, 10]) expect(charAt(model, p, k)).toMatchObject({ color: '#000000', italic: false });
+    const after = ids(model, p);
+    expect(after.filter((_, k) => k !== 0 && k !== 10)).toEqual(before.filter((_, k) => k !== 0 && k !== 10));
+  });
+
+  it('이미 표시된 보기의 표시를 지우고 다른 보기로 옮긴다', () => {
+    const { model } = openTable({ cells: [['기간', '□ 1년 ☑ 3년 □ 5년']] });
+    const f = analyzeForm(model.formFacts()).fields[0] as FormField;
+    expect(f).toMatchObject({ kind: 'check', mark: '☑' });
+    done(ok(model.fillForm([pick(f, { 0: '☑', 1: '' })])).results[0]);
+    expect(texts(model, 0)).toEqual(['☑ 1년 □ 3년 □ 5년']);
+  });
+
+  it('새로 고른 것이 없거나 글이 달라졌거나 여러 줄이면 넣지 않고 문서를 건드리지 않는다', () => {
+    const { model } = openTable({ cells: [['동의', '□ 예 □ 아니오 □ 기타(    )']] });
+    const before = model.shapeDump();
+    const [p] = cellParas(model, 0, 1) as [number];
+    const f = field('check', [p], '□ 예 □ 아니오 □ 기타(    )');
+    const reason = (x: FieldFill): string => {
+      const one = ok(model.fillForm([x])).results[0];
+      return !one || one.ok ? 'ok' : one.reason;
+    };
+    expect(reason(pick(f, {}))).toBe('failed');
+    expect(reason(pick(f, { 0: '', 9: '■' }))).toBe('failed');
+    expect(reason(pick({ ...f, current: '□ 예 □ 아니요' }, { 0: '■' }))).toBe('stale');
+    expect(reason(pick(f, { 3: '가\n나' }))).toBe('unsupported');
+    expect(model.shapeDump()).toEqual(before);
   });
 });
 

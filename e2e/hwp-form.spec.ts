@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { askAi, downloadAs, loginAs, openFile, textFile } from './helpers';
-import { FORM_SAMPLE, makeHwp, makeHwpForm, makeHwpLongForm, readHwpCells } from './hwp-fixtures';
+import { FORM_SAMPLE, makeHwp, makeHwpCheckForm, makeHwpForm, makeHwpLongForm, readHwpCells } from './hwp-fixtures';
 
 // 양식 탭(docs/WORKFLOW.md W1): 채울 곳·작성요령·규격 분석. 시험 문서는 코어로 직접 만든 것이며(e2e/hwp-fixtures.ts 의 makeHwpForm),
 // 이용 조건을 모르는 실제 양식 파일(.cache/forms)은 쓰지 않는다.
@@ -255,6 +255,36 @@ test.describe('양식 탭(한글)', () => {
     await card.getByTestId('form-fill').click();
     await expect(card.getByTestId('form-filled')).toBeVisible({ timeout: 30_000 });
     expect(readHwpCells((await downloadAs(page, /^HWP로 내려받기/)).bytes)).toEqual(['성명', '소속', 'OO기술', '연락처', '010-0000-0000']);
+  });
+
+  test('고르는 칸: 보기를 눌러 넣고, 괄호에는 직접 적고, 되돌리면 고른 것이 남는다', async ({ page }) => {
+    await openFile(page, makeHwpCheckForm());
+    await openFormTab(page);
+    await analyze(page);
+    const agree = cardByLabel(page, '동의 여부');
+    await expect(agree.getByTestId('form-fill')).toBeDisabled();
+    await agree.getByLabel('동의함', { exact: true }).check();
+    const stage = cardByLabel(page, '연구 단계');
+    await stage.getByLabel('응용', { exact: true }).check();
+    const ready = cardByLabel(page, '기술성숙도');
+    await ready.getByLabel('착수시점 기준', { exact: true }).fill('3');
+    await ready.getByRole('button', { name: '종료시점 목표에 √ 넣기' }).click();
+    await expect(ready.getByLabel('종료시점 목표', { exact: true })).toHaveValue('√');
+    await page.screenshot({ path: shot('12-check-written.png') });
+    await expect(page.getByTestId('form-fill-all')).toHaveText('쓴 글 3곳 모두 넣기');
+    await page.getByTestId('form-fill-all').click();
+    await expect(page.getByTestId('form-filled')).toHaveCount(3, { timeout: 30_000 });
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    await page.screenshot({ path: shot('13-check-done.png') });
+    expect(readHwpCells((await downloadAs(page, /^HWP로 내려받기/)).bytes)).toEqual(['동의 여부', '■ 동의함 □ 동의하지 않음', '연구 단계', '기초[  ] 응용[√] 개발[  ]', '기술성숙도', '착수시점 기준(3) 종료시점 목표(√)']);
+
+    await agree.getByTestId('form-undo').click();
+    await expect(agree.getByLabel('동의함', { exact: true })).toBeChecked({ timeout: 30_000 });
+    await expect(agree.getByLabel('동의하지 않음', { exact: true })).not.toBeChecked();
+    expect(readHwpCells((await downloadAs(page, /^HWP로 내려받기/)).bytes)[1]).toBe('□ 동의함 □ 동의하지 않음');
+    // 고른 것을 풀면 넣을 것이 없다
+    await agree.getByLabel('동의함', { exact: true }).uncheck();
+    await expect(agree.getByTestId('form-fill')).toBeDisabled();
   });
 
   test('다시 분석하면 쓰던 글이 같은 칸으로 이어지고, 넣은 글은 "넣은 글" 묶음에서 되돌릴 수 있다', async ({ page }) => {

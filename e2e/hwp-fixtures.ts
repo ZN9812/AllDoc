@@ -541,6 +541,23 @@ export function makeHwpForm(name = 'form-sample.hwp'): Upload {
   return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
 }
 
+/** 고르는 칸이 있는 양식: 네모, 네모 괄호, 둥근 괄호 */
+export function makeHwpCheckForm(name = 'check-form.hwp'): Upload {
+  const Doc = core();
+  const d = Doc.createEmpty();
+  d.createBlankDocument();
+  d.insertText(0, 0, 0, '1. 확인');
+  d.splitParagraph(0, 0, d.getParagraphLength(0, 0));
+  const cells = ['동의 여부', '□ 동의함 □ 동의하지 않음', '연구 단계', '기초[  ] 응용[  ] 개발[  ]', '기술성숙도', '착수시점 기준(   ) 종료시점 목표(   )'];
+  const t = JSON.parse(d.createTable(0, 1, 0, 3, 2)) as { paraIdx: number; controlIdx: number };
+  cells.forEach((text, cell) => {
+    const w = (JSON.parse(d.getCellProperties(0, t.paraIdx, t.controlIdx, cell)) as { width: number }).width;
+    d.setCellProperties(0, t.paraIdx, t.controlIdx, cell, JSON.stringify({ width: w, height: 1700 }));
+    d.insertTextInCell(0, t.paraIdx, t.controlIdx, cell, 0, 0, text);
+  });
+  return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
+}
+
 /** 채울 곳이 많은 양식: "이름 | 빈 칸 | 빈 칸" 35행(첫 큰 제목)과 서술형 자리(둘째), 형식 줄·고르는 줄(셋째) */
 export function makeHwpLongForm(name = 'long-form.hwp'): Upload {
   const Doc = core();

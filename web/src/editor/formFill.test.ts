@@ -65,6 +65,21 @@ describe('다시 분석할 때 글 이어 주기', () => {
     expect(r.orphans.map((o) => o.text)).toEqual(['나', '다', '라']);
   });
 
+  it('고르는 칸은 처음과 다를 때만 쓴 것이고, 칸의 글까지 같을 때만 고른 것을 이어 준다', () => {
+    const check = (id: string, current: string, row = 1) => f(id, { kind: 'check', current, ...cell(row) });
+    const a = check('a', '□ 예 □ 아니오');
+    const d = { text: '■ 예 □ 아니오', removeGuide: false, choices: { 0: '■' } };
+    expect(initialText(a)).toBe('□ 예 □ 아니오');
+    expect(writtenText(a, { ...d, text: a.current })).toBeNull();
+    expect(writtenText(a, d)).toBe('■ 예 □ 아니오');
+    expect(carryDrafts([a], { a: d }, [check('n1', '□ 예 □ 아니오')])).toEqual({ drafts: { n1: d }, orphans: [] });
+    for (const other of [check('n1', '□ 예 □ 아니요 □ 모름'), f('n1', cell(1))]) {
+      const r = carryDrafts([a], { a: d }, [other]);
+      expect(r.drafts).toEqual({});
+      expect(r.orphans.map((o) => o.text)).toEqual(['■ 예 □ 아니오']);
+    }
+  });
+
   it('이미 넣은 칸의 글은 이어 주지 않고, 작성요령 지우기는 새 칸에 작성요령이 있을 때만 이어 준다', () => {
     const olds = [f('a', cell(1)), f('b', cell(2))];
     const news = [f('n1', cell(1)), { ...f('n2', cell(2)), cellGuides: [7] } as FormField];

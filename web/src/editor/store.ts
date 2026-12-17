@@ -356,7 +356,7 @@ export const useEditor = create<EditorState>((set, get) => {
     setDraft: (field, change) =>
       set((s) => {
         const prev = s.fill.drafts[field.id];
-        const next: FillDraft = { text: prev?.text ?? initialText(field), removeGuide: prev?.removeGuide ?? false, ...change };
+        const next: FillDraft = { text: prev?.text ?? initialText(field), removeGuide: prev?.removeGuide ?? false, ...(prev?.choices ? { choices: prev.choices } : {}), ...change };
         const drafts = { ...s.fill.drafts };
         if (isBlankDraft(field, next)) delete drafts[field.id];
         else drafts[field.id] = next;
@@ -397,7 +397,7 @@ export const useEditor = create<EditorState>((set, get) => {
           const draft = st.fill.drafts[field.id];
           const text = writtenText(field, draft);
           if (!draft || text === null) continue;
-          targets.push({ field, text, draft, fill: { field, text, removeGuide: draft.removeGuide && cellGuidesOf(field).length > 0 } });
+          targets.push({ field, text, draft, fill: { field, text, ...(draft.choices ? { choices: draft.choices } : {}), removeGuide: draft.removeGuide && cellGuidesOf(field).length > 0 } });
         }
         if (targets.length === 0) return;
         set((s) => ({ fill: { ...s.fill, working: true, failures: Object.fromEntries(Object.entries(s.fill.failures).filter(([k]) => !wanted.has(k))) } }));

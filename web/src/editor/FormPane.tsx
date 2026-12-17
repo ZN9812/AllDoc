@@ -1,5 +1,6 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormField, FormRule } from '@alldoc/shared';
+import { applyChoices, BRACKET_MARK, DEFAULT_BOX_MARK, readChoices, type Choice } from '../forms/choices';
 import { isFillable } from '../forms/fill';
 import { isBulletKeep } from '../forms/text';
 import { toast } from '../state/toast';
@@ -135,7 +136,7 @@ export default function FormPane() {
             {written > 0 ? `쓴 글 ${written}곳 모두 넣기` : '쓴 글 모두 넣기'}
           </button>
           <p className="quota" data-testid="form-fill-hint">
-            칸마다 글을 쓰고 넣기를 누르면 문서에 들어가요. 여러 줄을 쓰면 문단이 늘어나고, 글머리 줄은 줄마다 글머리가 붙어요. 넣은 글은 되돌릴 수 있어요.
+            칸마다 글을 쓰고 넣기를 누르면 문서에 들어가요. 여러 줄을 쓰면 문단이 늘어나고, 글머리 줄은 줄마다 글머리가 붙어요. 고르는 칸은 보기를 눌러 고르고, 넣은 것은 되돌릴 수 있어요.
           </p>
         </div>
       )}
@@ -306,18 +307,22 @@ function FillBox({ field, locked }: { field: FormField; locked: boolean }) {
           <span>앞에 남는 글</span> <b>{field.keep.trim()}</b>
         </p>
       )}
-      <textarea
-        ref={area}
-        className="fm-in"
-        rows={1}
-        value={value}
-        readOnly={working}
-        placeholder={field.kind === 'example' ? valuePart(field).trim() || undefined : undefined}
-        aria-label={named ? `${fieldTitle(field)} (${place})에 넣을 글` : `${place}에 넣을 글`}
-        title={hint}
-        onChange={(e) => setDraft(field, { text: e.target.value })}
-        data-testid="form-input"
-      />
+      {field.kind === 'check' ? (
+        <Choices field={field} name={named ? `${fieldTitle(field)} (${place})` : place} />
+      ) : (
+        <textarea
+          ref={area}
+          className="fm-in"
+          rows={1}
+          value={value}
+          readOnly={working}
+          placeholder={field.kind === 'example' ? valuePart(field).trim() || undefined : undefined}
+          aria-label={named ? `${fieldTitle(field)} (${place})에 넣을 글` : `${place}에 넣을 글`}
+          title={hint}
+          onChange={(e) => setDraft(field, { text: e.target.value })}
+          data-testid="form-input"
+        />
+      )}
       {guides > 0 && (
         <label className="fm-chk">
           <input type="checkbox" checked={draft?.removeGuide ?? false} onChange={(e) => setDraft(field, { removeGuide: e.target.checked })} data-testid="form-remove-guide" />
@@ -334,6 +339,48 @@ function FillBox({ field, locked }: { field: FormField; locked: boolean }) {
           넣기
         </button>
       </div>
+    </div>
+  );
+}
+
+/** 고르는 칸의 보기: 네모와 네모 괄호는 눌러서 표시하고(여러 개를 골라도 막지 않는다), 둥근 괄호는 안에 넣을 글을 직접 적는다. */
+function Choices({ field, name }: { field: FormField; name: string }) {
+  const chosen = useEditor((s) => s.fill.drafts[field.id]?.choices);
+  const working = useEditor((s) => s.fill.working);
+  const setDraft = useEditor((s) => s.setDraft);
+  const choices = useMemo(() => readChoices(field.current), [field.current]);
+  const put = (i: number, value: string) => {
+    const next = { ...chosen, [i]: value };
+    setDraft(field, { choices: next, text: applyChoices(field.current, next) });
+  };
+  const markOf = (c: Choice): string => c.value || (c.shape === 'box' ? (field.mark ?? DEFAULT_BOX_MARK) : BRACKET_MARK);
+  return (
+    <div className="fm-opts" role="group" aria-label={`${name}에서 고르기`} data-testid="form-choices">
+      {choices.map((c, i) => {
+        const value = chosen?.[i] ?? c.value;
+        const label = c.label || `${i + 1}번째 보기`;
+        if (c.shape !== 'paren') {
+          return (
+            <label key={i} className="fm-chk">
+              <input type="checkbox" checked={value !== ''} disabled={working} onChange={(e) => put(i, e.target.checked ? markOf(c) : '')} data-testid="form-choice" />
+              <span>{label}</span>
+            </label>
+          );
+        }
+        return (
+          <div key={i} className="fm-paren">
+            <label>
+              <span>{label}</span>
+              <input type="text" className="fm-in" value={value} readOnly={working} placeholder="괄호 안에 넣을 글" onChange={(e) => put(i, e.target.value)} data-testid="form-choice-text" />
+            </label>
+            {['√', '○'].map((m) => (
+              <button key={m} type="button" className="btn ghost sm" disabled={working} aria-pressed={value === m} aria-label={`${label}에 ${m} 넣기`} onClick={() => put(i, value === m ? '' : m)}>
+                {m}
+              </button>
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -28,6 +28,7 @@
 //   컨트롤이 든 문단은 채우기가 늘리거나 지우지 않으므로 이 수는 다른 곳을 채우거나 되돌려도 그대로이고, 사용자가 표를 넣거나 지우면 달라진다.
 //   그 뒤 그 자리의 글이 넣은 뒤의 글과 같은지 보고, 다르면 문서를 건드리지 않고 stale 이다.
 //   모델 객체에 상태를 숨겨 두지 않는다(사용자가 편집기에서 고치면 모델을 새로 읽는다).
+import { applyChoices, choiceEdits, readChoices } from '../../forms/choices';
 import type { FieldFill, FillFailure, FillOne, FillResult, FillUndo, ParagraphShift, UndoResult } from '../../forms/fill';
 import { isFillable } from '../../forms/fill';
 import { isBlue, isBulletKeep, isGray } from '../../forms/text';
@@ -589,6 +590,13 @@ function rewind(s: Session, list: List, base: number, hint: number, log: readonl
 
 // ───────────────────────── 넣을 계획 ─────────────────────────
 
+/** 문단의 [at, at + del) 을 t 로 바꾼다 */
+interface MarkEdit {
+  at: number;
+  del: number;
+  t: string;
+}
+
 interface Plan {
   index: number;
   fill: FieldFill;
@@ -598,6 +606,8 @@ interface Plan {
   texts: string[];
   /** 쓰는 문단마다 남겨 둘 앞 글의 글자 수(keep·글머리) */
   keepLens: number[];
+  /** 고르는 칸: 쓰는 문단마다 바꿀 자리(코드 포인트 위치, 앞에서부터). 있으면 문단 글을 통째로 쓰지 않고 이 자리만 바꾼다. */
+  edits: MarkEdit[][] | null;
   /** 글자색을 검정으로 볼 시작 자리. null 이면 앞 글(keep) 다음부터. 글머리까지 파란 예시는 글머리도 검정으로 바꾼다. */
   colorFrom: number | null;
   /** 지울 문단 위치(작성요령, 남는 예시) */
@@ -624,9 +634,12 @@ const joinPrefix = (prefix: string, line: string): string => (prefix !== '' && l
 
 function makePlan(s: Session, fill: FieldFill, index: number): Plan | FillFailure {
   const f = fill.field;
-  if (!isFillable(f)) return unsupported('그림 자리와 고르는 칸에는 아직 글을 넣을 수 없어요.');
-  if (fill.text.trim() === '') return failed('넣을 글이 비어 있어요.');
-  const lines = fill.text.split(/\r\n?|\n/u);
+  if (!isFillable(f)) return unsupported('그림 자리에는 아직 글을 넣을 수 없어요.');
+  const check = f.kind === 'check';
+  const choices = check ? (fill.choices ?? {}) : {};
+  if (!check && fill.text.trim() === '') return failed('넣을 글이 비어 있어요.');
+  const lines = check ? Object.values(choices) : fill.text.split(/\r\n?|\n/u);
+  if (check && lines.some((l) => /[\r\n]/u.test(l))) return unsupported('고르는 칸의 괄호 안에는 한 줄만 넣을 수 있어요.');
   if (lines.some((l) => CONTROL_CHARS.test(l))) return unsupported('넣을 글에 탭·줄바꿈이 아닌 제어 문자가 들어 있어서 넣을 수 없어요.');
   if (f.paragraphs.length === 0) return stale('문서가 바뀌어 이 칸을 찾을 수 없어요. 양식을 다시 분석해 주세요.');
 
@@ -656,7 +669,7 @@ function makePlan(s: Session, fill: FieldFill, index: number): Plan | FillFailur
   }
 
   const texts = qs.map((q) => s.paras.text(list, q));
-  const written = f.kind === 'example' || f.kind === 'bullet' || f.kind === 'format';
+  const written = check || f.kind === 'example' || f.kind === 'bullet' || f.kind === 'format';
   if (written) {
     if (texts.map((t) => t.trim()).join('\n') !== f.current) return stale('문서가 바뀌어 이 칸의 글이 분석할 때와 달라요. 양식을 다시 분석해 주세요.');
   } else if (qs.some((q, i) => !guideSet.has(q) && (texts[i] as string).trim() !== '')) {
@@ -664,6 +677,22 @@ function makePlan(s: Session, fill: FieldFill, index: number): Plan | FillFailur
   }
   const lead = /^\s*/u.exec(texts[0] as string)?.[0] ?? '';
   if (f.keep && !(texts[0] as string).slice(lead.length).startsWith(f.keep)) return stale('문서가 바뀌어 이 칸의 앞 글이 분석할 때와 달라요. 양식을 다시 분석해 주세요.');
+
+  // 고르는 칸: 문단마다 바꿀 자리를 찾는다. 보기 번호는 앞 문단에서 이어진다(화면이 이어 붙인 글에서 읽은 번호와 같다).
+  const marks = new Map<number, { edits: MarkEdit[]; text: string }>();
+  if (check) {
+    let number = 0;
+    qs.forEach((q, i) => {
+      const text = texts[i] as string;
+      const found = readChoices(text);
+      const edits = choiceEdits(found, choices, number);
+      number += found.length;
+      if (edits.length === 0) return;
+      const own = Object.fromEntries(found.flatMap((_, k) => (choices[number - found.length + k] === undefined ? [] : [[k, choices[number - found.length + k] as string]])));
+      marks.set(q, { edits: edits.map((e) => ({ at: cpLen(text.slice(0, e.start)), del: cpLen(text.slice(e.start, e.end)), t: e.text })), text: applyChoices(text, own) });
+    });
+    if (marks.size === 0) return failed('새로 고른 것이 없어요.');
+  }
 
   // 쓸 문단
   let targets: number[];
@@ -673,10 +702,10 @@ function makePlan(s: Session, fill: FieldFill, index: number): Plan | FillFailur
     targets = blanks.length > 0 ? blanks : fill.removeGuide ? qs : [];
     anchorAfter = last(qs);
   } else {
-    targets = qs;
+    targets = check ? [...marks.keys()] : qs;
     anchorAfter = last(qs);
   }
-  const count = Math.min(lines.length, targets.length);
+  const count = check ? targets.length : Math.min(lines.length, targets.length);
   const writtenQs = targets.slice(0, count);
   const leftover = targets.slice(count);
   const deletes = new Set<number>();
@@ -687,12 +716,12 @@ function makePlan(s: Session, fill: FieldFill, index: number): Plan | FillFailur
   const prefixes = writtenQs.map((q, i) => {
     const old = texts[qs.indexOf(q)] ?? '';
     if (f.kind === 'bullet') return bulletPrefix(old);
-    if (!written || guideSet.has(q)) return '';
+    if (check || !written || guideSet.has(q)) return '';
     const own = /^\s*/u.exec(old)?.[0] ?? '';
     return i === 0 && f.keep && q === qs[0] ? lead + f.keep : own;
   });
-  const textsOut = writtenQs.map((_, i) => joinPrefix(prefixes[i] as string, lines[i] as string));
-  const extra = lines.slice(count);
+  const textsOut = writtenQs.map((q, i) => marks.get(q)?.text ?? joinPrefix(prefixes[i] as string, lines[i] as string));
+  const extra = check ? [] : lines.slice(count);
   const extraAfter = writtenQs.length > 0 ? last(writtenQs) : anchorAfter;
   let extraPrefix: number[] = [];
   let extraTexts = extra;
@@ -738,6 +767,7 @@ function makePlan(s: Session, fill: FieldFill, index: number): Plan | FillFailur
     written: writtenQs,
     texts: textsOut,
     keepLens: prefixes.map(cpLen),
+    edits: check ? writtenQs.map((q) => marks.get(q)?.edits ?? []) : null,
     colorFrom: f.kind === 'example' && headed ? 0 : null,
     deletes: [...deletes].sort((a, b) => a - b),
     extra: extraTexts,
@@ -797,6 +827,19 @@ function writeParagraph(w: Writer, r: number, next: string, keep: number, emptyS
   }
 }
 
+/** 고르는 칸의 표시 자리만 바꾼다(뒤에서부터). 넣은 글은 바꾼 글자(없으면 앞 글자)의 모양을 잇고, 검정·기울임 없이 쓴다. 나머지 글은 건드리지 않는다. */
+function writeMarks(w: Writer, r: number, edits: readonly MarkEdit[]): void {
+  for (const e of [...edits].reverse()) {
+    const n = cpLen(e.t);
+    const id = w.char(r, e.del > 0 ? e.at : Math.max(e.at - 1, 0)).id;
+    w.insert(r, e.at + e.del, e.t);
+    w.remove(r, e.at, e.del);
+    w.shape(r, e.at, e.at + n, id);
+    const c = w.char(r, e.at);
+    if (c.color !== BLACK || c.italic) w.blacken(r, e.at, e.at + n);
+  }
+}
+
 function execute(w: Writer, plan: Plan): void {
   const del = plan.deletes;
   const newPos = (q: number): number => q - del.filter((d) => d < q).length;
@@ -815,7 +858,11 @@ function execute(w: Writer, plan: Plan): void {
     }
   }
   // 2) 쓰기
-  plan.written.forEach((q, i) => writeParagraph(w, newPos(q) - plan.base, plan.texts[i] as string, plan.colorFrom ?? (plan.keepLens[i] as number)));
+  plan.written.forEach((q, i) => {
+    const at = newPos(q) - plan.base;
+    if (plan.edits) writeMarks(w, at, plan.edits[i] as MarkEdit[]);
+    else writeParagraph(w, at, plan.texts[i] as string, plan.colorFrom ?? (plan.keepLens[i] as number));
+  });
   // 3) 늘리기: 앞 문단을 끝에서 나눠 새 문단을 만들고 쓴다. 넣는 글은 앞 문단 마지막 글자의 모양을 잇는다
   //    (코어가 나눈 새 문단에 주는 글자 모양은 문단 끝 표시의 것이라 앞 글과 다를 수 있다. 이 PC 에서 rnd-plan 양식으로 확인). 글머리는 앞 줄 글머리의 글자 모양을 그대로 입힌다.
   let r = newPos(plan.extraAfter) - plan.base;

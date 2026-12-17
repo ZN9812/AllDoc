@@ -1,9 +1,10 @@
 // 양식 채우기(docs/WORKFLOW.md W2)에서 편집기 연결부와 화면이 함께 쓰는 약속. AI 를 부르지 않는다.
 // 글을 여러 줄 넣으면 문단이 늘어 뒤쪽 문단 칸 번호가 밀리므로, 바꾼 쪽이 "어디서부터 몇 칸 밀렸는지"(ParagraphShift)를 함께 알려 준다.
 import type { FormAnalysis, FormField } from '@alldoc/shared';
+import type { ChoiceValues } from './choices';
 
-/** 이번에 글을 넣을 수 있는 갈래. 그림 자리와 고르는 칸은 다음 차례다. */
-export const FILLABLE_KINDS = ['empty', 'example', 'bullet', 'format', 'narrative'] as const satisfies readonly FormField['kind'][];
+/** 글을 넣거나 표시할 수 있는 갈래. 그림 자리는 다음 차례다. */
+export const FILLABLE_KINDS = ['empty', 'example', 'bullet', 'format', 'narrative', 'check'] as const satisfies readonly FormField['kind'][];
 export const isFillable = (f: Pick<FormField, 'kind'>): boolean => (FILLABLE_KINDS as readonly string[]).includes(f.kind);
 
 /** 채울 곳 하나에 넣을 글 */
@@ -11,6 +12,8 @@ export interface FieldFill {
   field: FormField;
   /** 넣을 글. 줄바꿈(\n)마다 문단 하나가 된다. field.keep 이 있으면 그 글은 빼고 뒤에 올 글만 담는다. */
   text: string;
+  /** 고르는 칸(check)에서 보기마다 넣을 표시나 글(번호는 choices.ts 의 readChoices 순서). 고르는 칸은 이것만 보고 쓰며, text 는 넣은 뒤의 칸 글(applyChoices)로 화면에 보이는 데 쓴다. */
+  choices?: ChoiceValues;
   /** 같은 칸 안에 든 작성요령 문단을 함께 지울지(사용자가 고른다) */
   removeGuide: boolean;
 }

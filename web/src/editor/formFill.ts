@@ -1,13 +1,16 @@
 import type { FormField } from '@alldoc/shared';
+import type { ChoiceValues } from '../forms/choices';
 import { fieldPlace, fieldTitle } from './formView';
 
 // 양식 탭에서 직접 쓴 글(W2)을 다루는 순수 함수: 쓴 글 판정, 다시 분석할 때 글 이어 주기. 화면과 store 에 기대지 않는다.
 
-/** 칸 하나에 쓰고 있는 글. text 는 줄바꿈이 든 입력 그대로다. */
+/** 칸 하나에 쓰고 있는 글. text 는 줄바꿈이 든 입력 그대로다. 고르는 칸이면 고른 것을 쓴 칸 전체의 글이다. */
 export interface FillDraft {
   text: string;
   /** 같은 칸 안의 작성요령 문단도 지울지 */
   removeGuide: boolean;
+  /** 고르는 칸에서 손댄 보기(보기 번호 -> 표시나 글. 빈 글이면 표시를 지움) */
+  choices?: ChoiceValues;
 }
 
 /** 다시 분석한 뒤 같은 칸을 하나로 정하지 못해 자리를 잃은 글 */
@@ -27,18 +30,18 @@ export const normalizeFillText = (text: string): string => text.replace(/\r\n?/g
 /** 문단 전체에서 앞에 남는 글(keep)을 뺀 값 자리의 글 */
 export const valuePart = (f: Pick<FormField, 'current' | 'keep'>): string => (f.keep && f.current.startsWith(f.keep) ? f.current.slice(f.keep.length) : f.current);
 
-/** 입력칸에 처음 들어 있는 글: 형식 칸은 지금 글(고쳐 쓰라고), 나머지는 비어 있다. */
-export const initialText = (f: Pick<FormField, 'kind' | 'current' | 'keep'>): string => (f.kind === 'format' ? valuePart(f) : '');
+/** 처음 글: 형식 칸은 지금 글(고쳐 쓰라고), 고르는 칸은 칸의 글, 나머지는 비어 있다. */
+export const initialText = (f: Pick<FormField, 'kind' | 'current' | 'keep'>): string => (f.kind === 'format' ? valuePart(f) : f.kind === 'check' ? f.current : '');
 
 /** 입력칸에 보일 글 */
 export const draftText = (f: Pick<FormField, 'kind' | 'current' | 'keep'>, d: FillDraft | undefined): string => d?.text ?? initialText(f);
 
-/** 문서에 넣을 글. 쓰지 않았거나(형식 칸은 고치지 않았거나) 공백뿐이면 null */
+/** 문서에 넣을 글. 쓰지 않았거나(형식 칸은 고치지 않았거나, 고르는 칸은 처음과 같거나) 공백뿐이면 null */
 export function writtenText(f: Pick<FormField, 'kind' | 'current' | 'keep'>, d: FillDraft | undefined): string | null {
   if (!d) return null;
   const t = normalizeFillText(d.text);
   if (t.trim() === '') return null;
-  if (f.kind === 'format' && t === normalizeFillText(initialText(f))) return null;
+  if ((f.kind === 'format' || f.kind === 'check') && t === normalizeFillText(initialText(f))) return null;
   return t;
 }
 
@@ -100,11 +103,13 @@ export function carryDrafts(oldFields: readonly FormField[], drafts: Readonly<Re
       continue;
     }
     const target = matchField(fieldKey(f), oldFields, newFields);
-    if (!target || out[target.id]) {
+    // 고르는 칸은 보기 번호로 이어 주므로 칸의 글까지 같아야 한다.
+    const sameChoices = !target || (f.kind === 'check' ? target.kind === 'check' && target.current === f.current : target.kind !== 'check');
+    if (!target || !sameChoices || out[target.id]) {
       orphans.push(newOrphan(f, d.text));
       continue;
     }
-    out[target.id] = { text: d.text, removeGuide: d.removeGuide && cellGuidesOf(target).length > 0 };
+    out[target.id] = { text: d.text, removeGuide: d.removeGuide && cellGuidesOf(target).length > 0, ...(d.choices ? { choices: d.choices } : {}) };
   }
   return { drafts: out, orphans };
 }

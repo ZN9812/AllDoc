@@ -248,7 +248,8 @@ export function isCheckText(text: string): boolean {
   const t = squash(text);
   if (/\[\s{0,3}\]/u.test(t)) return true;
   if ((t.match(/[가-힣A-Za-z]\s*[(（]\s+[)）]/gu) ?? []).length >= 2) return true;
-  return (t.match(/[□☐]\s*[가-힣A-Za-z]/gu) ?? []).length >= 2;
+  // 미리 표시해 둔 보기("☑ 3년")도 세되, 빈 네모가 하나는 있어야 한다.
+  return /[□☐]\s*[가-힣A-Za-z0-9]/u.test(t) && (t.match(/[□☐■☑☒▣]\s*[가-힣A-Za-z0-9]/gu) ?? []).length >= 2;
 }
 
 /** 법령 서식의 서식 표시("■ … 시행규칙 [별지 제1호서식]"). 제목이 아니다. */

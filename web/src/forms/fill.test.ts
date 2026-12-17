@@ -32,7 +32,7 @@ describe('문단 번호 옮기기', () => {
     expect(rebaseAnalysis(a, [{ from: 4, delta: -1 }]).fields[0]).not.toHaveProperty('cellGuides');
   });
 
-  it('그림 자리와 고르는 칸에는 글을 넣지 않는다', () => {
-    expect((['empty', 'example', 'bullet', 'format', 'narrative', 'image', 'check'] as const).filter((kind) => !isFillable({ kind }))).toEqual(['image', 'check']);
+  it('그림 자리에는 글을 넣지 않는다', () => {
+    expect((['empty', 'example', 'bullet', 'format', 'narrative', 'image', 'check'] as const).filter((kind) => !isFillable({ kind }))).toEqual(['image']);
   });
 });
