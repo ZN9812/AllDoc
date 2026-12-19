@@ -54,7 +54,7 @@ const BLACK_PROPS = JSON.stringify({ textColor: BLACK, italic: false });
 /** 코어 함수가 실패했다(이 곳에서 한 일을 되돌리고 실패로 알린다) */
 class CoreError extends Error {}
 
-const okOf = (raw: string): boolean => {
+export const okOf = (raw: string): boolean => {
   try {
     return (JSON.parse(raw) as { ok?: boolean }).ok === true;
   } catch {
@@ -985,7 +985,7 @@ function runBatch(host: FillHost, fills: FieldFill[], excluded: Map<number, Fill
 }
 
 /** 코어의 묶음 모드(쪽 나누기 계산을 끝에 한 번만)와 스냅숏 안에서 한다. */
-function inBatch<T>(doc: HwpDocLike, work: (snapshot: number | null) => T): T {
+export function inBatch<T>(doc: HwpDocLike, work: (snapshot: number | null) => T): T {
   const batching = typeof doc.beginBatch === 'function' && typeof doc.endBatch === 'function';
   let snapshot: number | null = null;
   try {
@@ -1015,7 +1015,7 @@ function inBatch<T>(doc: HwpDocLike, work: (snapshot: number | null) => T): T {
 }
 
 /** 문서를 묶음 전으로 되돌린다. 되돌리지 못하면 false */
-function restore(host: FillHost, snapshot: number | null): boolean {
+export function restore(host: FillHost, snapshot: number | null): boolean {
   if (snapshot === null) return false;
   try {
     const ok = okOf(host.doc.restoreSnapshot(snapshot));

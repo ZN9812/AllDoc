@@ -783,4 +783,195 @@ describe('양식 채우기(W2)', () => {
     expect(st().fill.records).toHaveLength(0);
     expect(st().fill.working).toBe(false);
   });
+
+  describe('표의 행 넣기와 지우기(셋째 묶음)', () => {
+    /** 표 1 의 1~3행(칸이 하나씩, 문단 0~2)과 표 밖 "합계" 문단이 있는 문서. 행을 넣으면 그 아래에 빈 문단이 생긴다. */
+    const rowDoc = () => ['', '', '', '합계'];
+    const rowFields = () => [1, 2, 3].map((n) => f(`f${n}`, n - 1, { row: { table: 1, row: n } }));
+    const cellAt = (row: number) => st().form.analysis!.fields.find((x) => x.cell?.table === 1 && x.cell.row === row)!;
+
+    async function startRows() {
+      const fe = await start(rowDoc(), rowFields());
+      const calls = { add: 0, undo: 0 };
+      let failAdd: string | null = null;
+      fe.handle.addRow = async (at) => {
+        calls.add++;
+        useEditor.getState().markDocChanged();
+        if (failAdd) return { ok: false, reason: 'unsupported', message: failAdd };
+        const newRow = at.row + 1;
+        const idx = newRow - 1;
+        fe.doc.splice(idx, 0, '');
+        const field: FormField = { id: 'tmp', kind: 'empty', label: '', current: '', paragraphs: [idx], guides: [], cell: { table: at.table, row: newRow, col: 2, depth: 1 } };
+        return { ok: true, table: at.table, row: newRow, paragraphs: [idx], shifts: [{ from: idx, delta: 1 }], undo: { paragraphs: [idx], data: {} }, fields: [field] };
+      };
+      fe.handle.undoRow = async (undo): Promise<UndoResult> => {
+        calls.undo++;
+        useEditor.getState().markDocChanged();
+        const idx = undo.paragraphs[0] ?? -1;
+        if (fe.doc[idx] !== '') return { ok: false, reason: 'stale', message: '그 사이 표가 바뀌어 지울 수 없어요.' };
+        fe.doc.splice(idx, 1);
+        return { ok: true, shifts: [{ from: idx + 1, delta: -1 }] };
+      };
+      return { ...fe, calls, failWith: (m: string | null) => (failAdd = m) };
+    }
+
+    it('행을 넣으면 문서·목록·행 번호·다른 기록이 함께 옮겨지고 낡은 표시는 붙지 않는다', async () => {
+      const fe = await startRows();
+      write('f3', '가');
+      await st().fillFields(['f3']);
+      const before = st().fill.records[0]!.undo.paragraphs;
+      expect(before).toEqual([2]);
+      await st().addRow(1, 2);
+      expect(fe.doc).toEqual(['', '', '', '가', '합계']);
+      const fields = st().form.analysis!.fields;
+      expect(fields.map((x) => x.paragraphs[0])).toEqual([0, 1, 2, 3]);
+      expect(fields.map((x) => x.row?.row)).toEqual([1, 2, 3, 4]);
+      expect(fields.map((x) => x.cell?.row)).toEqual([1, 2, 3, 4]);
+      expect(fields.map((x) => x.id).slice(0, 2)).toEqual(['f1', 'f2']);
+      expect(fields[3]?.id).toBe('f3'); // 기존 id 는 그대로
+      expect(fields[2]?.id).not.toBe('tmp');
+      expect(st().fill.records[0]?.undo.paragraphs).toEqual([3]);
+      expect(st().fill.rows).toHaveLength(1);
+      expect(st().fill.rows[0]).toMatchObject({ table: 1, row: 3, status: 'done', message: null });
+      expect(st().form.stale).toBe(false);
+      expect(st().fill.working).toBe(false);
+      expect(useToasts.getState().items.at(-1)?.kind).not.toBe('error');
+    });
+
+    it('위쪽에 행을 또 넣으면 먼저 넣은 행의 번호가 하나 늘어난다', async () => {
+      await startRows();
+      await st().addRow(1, 2);
+      await st().addRow(1, 1);
+      expect(st().fill.rows.map((r) => r.row)).toEqual([4, 2]);
+      expect(st().fill.rows[0]?.undo.paragraphs).toEqual([3]);
+    });
+
+    it('넣은 행을 지우면 문서와 목록이 처음으로 돌아오고 기록이 사라진다', async () => {
+      const fe = await startRows();
+      const first = JSON.stringify(st().form.analysis!.fields);
+      await st().addRow(1, 2);
+      await st().undoRow(st().fill.rows[0]!.id);
+      expect(fe.doc).toEqual(rowDoc());
+      expect(st().fill.rows).toHaveLength(0);
+      expect(JSON.stringify(st().form.analysis!.fields)).toBe(first);
+      expect(st().form.stale).toBe(false);
+    });
+
+    it('그 행에 넣은 글이 있으면 엔진을 부르지 않고 먼저 되돌리라고 알리며, 되돌린 뒤에는 지워진다', async () => {
+      const fe = await startRows();
+      await st().addRow(1, 2);
+      const fresh = cellAt(3);
+      write(fresh.id, '홍길동');
+      await st().fillFields([fresh.id]);
+      expect(fe.doc[2]).toBe('홍길동');
+      await st().undoRow(st().fill.rows[0]!.id);
+      expect(fe.calls.undo).toBe(0);
+      expect(st().fill.rows[0]?.message).toBe('이 행에 넣은 글을 먼저 되돌려 주세요.');
+      expect(useToasts.getState().items.at(-1)).toMatchObject({ message: '이 행에 넣은 글을 먼저 되돌려 주세요.', kind: 'error' });
+      expect(fe.doc[2]).toBe('홍길동');
+      await st().undoFill(st().fill.records[0]!.id);
+      await st().undoRow(st().fill.rows[0]!.id);
+      expect(fe.calls.undo).toBe(1);
+      expect(fe.doc).toEqual(rowDoc());
+      expect(st().fill.rows).toHaveLength(0);
+      // 되돌려서 입력칸에 돌아온 글은 행과 함께 없어지므로 말없이 버리지 않고 자리를 잃은 글로 간다
+      expect(st().fill.orphans.map((o) => o.text)).toEqual(['홍길동']);
+    });
+
+    it('넣지 않고 쓰던 글이 든 행을 지우면 그 글은 자리를 잃은 글로 가고 입력 상태는 지워진다', async () => {
+      await startRows();
+      await st().addRow(1, 2);
+      const fresh = cellAt(3);
+      write(fresh.id, '쓰던 글');
+      expect(selectWrittenCount(st())).toBe(1);
+      await st().undoRow(st().fill.rows[0]!.id);
+      expect(st().fill.orphans).toHaveLength(1);
+      expect(st().fill.orphans[0]).toMatchObject({ text: '쓰던 글' });
+      expect(st().fill.drafts[fresh.id]).toBeUndefined();
+      expect(selectWrittenCount(st())).toBe(0);
+    });
+
+    it('엔진이 거절하면 목록과 문서는 그대로이고 이유를 알린다', async () => {
+      const fe = await startRows();
+      fe.failWith('표 안의 표에는 행을 넣을 수 없어요.');
+      const first = JSON.stringify(st().form.analysis);
+      await st().addRow(1, 2);
+      expect(fe.doc).toEqual(rowDoc());
+      expect(JSON.stringify(st().form.analysis)).toBe(first);
+      expect(st().fill.rows).toHaveLength(0);
+      expect(st().fill.rowFailures['1:2']).toBe('표 안의 표에는 행을 넣을 수 없어요.');
+      expect(st().fill.working).toBe(false);
+      expect(useToasts.getState().items.at(-1)).toMatchObject({ message: '표 안의 표에는 행을 넣을 수 없어요.', kind: 'error' });
+    });
+
+    it('엔진이 예외를 던져도 상태는 그대로이고 다시 시도할 수 있다', async () => {
+      const fe = await startRows();
+      const real = fe.handle.addRow!;
+      fe.handle.addRow = async () => {
+        throw new Error('연결이 끊겼어요.');
+      };
+      await st().addRow(1, 2);
+      expect(st().fill.working).toBe(false);
+      expect(st().fill.rows).toHaveLength(0);
+      expect(st().fill.rowFailures['1:2']).toBe('연결이 끊겼어요.');
+      fe.handle.addRow = real;
+      await st().addRow(1, 2);
+      expect(st().fill.rows).toHaveLength(1);
+      expect(st().fill.rowFailures).toEqual({});
+    });
+
+    it('지우기가 실패하면 기록과 이유가 남고 다시 시도할 수 있다', async () => {
+      const fe = await startRows();
+      await st().addRow(1, 2);
+      fe.doc[2] = '직접 쓴 글';
+      await st().undoRow(st().fill.rows[0]!.id);
+      expect(st().fill.rows).toHaveLength(1);
+      expect(st().fill.rows[0]).toMatchObject({ status: 'done', message: '그 사이 표가 바뀌어 지울 수 없어요.' });
+      expect(st().fill.working).toBe(false);
+    });
+
+    it('낡은 분석 결과에서는 행을 넣지 않고, 행 넣기를 지원하지 않는 편집기에서는 아무 일도 하지 않는다', async () => {
+      const fe = await startRows();
+      st().markDocChanged();
+      expect(st().form.stale).toBe(true);
+      await st().addRow(1, 2);
+      expect(fe.calls.add).toBe(0);
+      delete fe.handle.addRow;
+      await st().runFormAnalysis();
+      await st().addRow(1, 2);
+      expect(fe.calls.add).toBe(0);
+      expect(st().fill.rows).toHaveLength(0);
+    });
+
+    it('다시 분석해도 넣은 행의 기록은 남는다', async () => {
+      await startRows();
+      await st().addRow(1, 2);
+      await st().runFormAnalysis();
+      expect(st().fill.rows).toHaveLength(1);
+      expect(st().fill.rows[0]).toMatchObject({ table: 1, row: 3 });
+    });
+
+    it('문서를 직접 고쳐 행이 어긋났으면, 다시 분석할 때 넣은 행의 기록을 버린다(다른 행을 지우지 않게)', async () => {
+      const fe = await startRows();
+      await st().addRow(1, 2);
+      expect(st().fill.rows[0]!.undo.paragraphs).toEqual([2]);
+      // 편집기에서 표 위쪽에 행을 하나 더 넣었다: 3행의 칸이 문단 3 으로 밀렸다.
+      fe.handle.analyzeForm = async () => ({ fields: [f('g1', 0), f('g2', 1), f('g3', 3, { cell: { table: 1, row: 3, col: 2, depth: 1 }, row: { table: 1, row: 3 } })], guides: [], rules: [] });
+      st().markDocChanged();
+      await st().runFormAnalysis();
+      expect(st().fill.rows).toHaveLength(0);
+      expect(fe.calls.undo).toBe(0);
+    });
+
+    it('넣은 행을 모두 채워 목록에 그 행의 칸이 없어도, 넣은 글의 기록이 있으면 행의 기록은 남는다', async () => {
+      const fe = await startRows();
+      await st().addRow(1, 2);
+      const added = cellAt(3);
+      write(added.id, '가');
+      await st().fillFields([added.id]);
+      fe.handle.analyzeForm = async () => ({ fields: [f('g1', 0), f('g2', 1)], guides: [], rules: [] });
+      await st().runFormAnalysis();
+      expect(st().fill.rows).toHaveLength(1);
+    });
+  });
 });

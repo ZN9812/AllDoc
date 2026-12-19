@@ -478,6 +478,38 @@
   padding: 0 8px 8px;
 }
 
+/* 표의 행 넣기·지우기(W2 셋째 묶음) */
+.fm-rowtools {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 12px 10px;
+}
+
+.fm-rowtools .quota {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.fm-rowadded {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fm-rowadded .fm-fail {
+  flex-basis: 100%;
+}
+
+.fm-rowtag {
+  margin-left: 6px;
+  font-style: normal;
+}
+
 /* 양식 채우기(W2): 카드 안의 입력칸·넣은 글 */
 .fm-sub {
   color: var(--muted);

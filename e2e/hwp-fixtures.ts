@@ -137,6 +137,25 @@ export function readHwpCells(bytes: Buffer | Uint8Array): string[] {
   return out;
 }
 
+/** 본문에 놓인 표마다 행 수를 문서 순서로 읽는다(표 안의 표는 읽지 않는다). 앱 코드와 따로 만든 읽기다. */
+export function readHwpTableRows(bytes: Buffer | Uint8Array): number[] {
+  const d = core2(bytes);
+  const out: number[] = [];
+  for (let s = 0; s < d.getSectionCount(); s++) {
+    for (let p = 0; p < d.getParagraphCount(s); p++) {
+      const positions = JSON.parse(d.getControlTextPositions(s, p)) as unknown[];
+      for (let c = 0; c < positions.length; c++) {
+        try {
+          out.push((JSON.parse(d.getTableDimensions(s, p, c)) as { rowCount: number }).rowCount);
+        } catch {
+          // 표가 아닌 컨트롤
+        }
+      }
+    }
+  }
+  return out;
+}
+
 function core2(bytes: Buffer | Uint8Array) {
   const Doc = core();
   return new Doc(new Uint8Array(bytes));
@@ -554,6 +573,34 @@ export function makeHwpCheckForm(name = 'check-form.hwp'): Upload {
     const w = (JSON.parse(d.getCellProperties(0, t.paraIdx, t.controlIdx, cell)) as { width: number }).width;
     d.setCellProperties(0, t.paraIdx, t.controlIdx, cell, JSON.stringify({ width: w, height: 1700 }));
     d.insertTextInCell(0, t.paraIdx, t.controlIdx, cell, 0, 0, text);
+  });
+  return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
+}
+
+/**
+ * 행 추가 시험용 양식: 제목 "1. 참여 인력" 아래 4행 3열 표.
+ * 머리글 행(순번·성명·담당 업무), 빈 되풀이 행 둘, 합계 행("합계" + 빈 칸 둘).
+ */
+export const ROW_FORM_SAMPLE = {
+  title: '1. 참여 인력',
+  header: ['순번', '성명', '담당 업무'],
+  total: '합계',
+};
+
+export function makeHwpRowForm(name = 'row-form.hwp'): Upload {
+  const Doc = core();
+  const d = Doc.createEmpty();
+  d.createBlankDocument();
+  d.insertText(0, 0, 0, ROW_FORM_SAMPLE.title);
+  d.splitParagraph(0, 0, d.getParagraphLength(0, 0));
+  const cols = 3;
+  const texts = [...ROW_FORM_SAMPLE.header, '', '', '', '', '', '', ROW_FORM_SAMPLE.total, '', ''];
+  const t = JSON.parse(d.createTable(0, 1, 0, 4, cols)) as { paraIdx: number; controlIdx: number };
+  texts.forEach((text, cell) => {
+    const w = (JSON.parse(d.getCellProperties(0, t.paraIdx, t.controlIdx, cell)) as { width: number }).width;
+    // 새로 만든 표 칸은 높이가 1mm 라 꾸밈 칸으로 보이므로, 한 줄 높이를 적어 둔다.
+    d.setCellProperties(0, t.paraIdx, t.controlIdx, cell, JSON.stringify({ width: w, height: 1700 }));
+    if (text) d.insertTextInCell(0, t.paraIdx, t.controlIdx, cell, 0, 0, text);
   });
   return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
 }

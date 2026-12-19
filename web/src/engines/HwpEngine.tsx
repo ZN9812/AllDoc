@@ -270,6 +270,16 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
             commit('글을 넣는 중…', (m) => m.fillForm(fills), discard, (n) => `이 문서는 넣은 글을 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 넣어 주세요.`),
           undoFill: (undo) =>
             commit('되돌리는 중…', (m) => m.undoFill(undo), discard, (n) => `이 문서는 되돌린 결과를 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 고쳐 주세요.`),
+          // 행 추가·지우기(W2 셋째 묶음): 넣은 뒤 양식을 다시 읽어 새 행의 채울 곳을 함께 알려 준다(화면이 목록에 끼워 넣는다).
+          addRow: async (at) => {
+            const r = await commit('행을 넣는 중…', (m) => m.addRow(at), discard, (n) => `이 문서는 행을 넣은 결과를 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 넣어 주세요.`);
+            if (!r.ok) return r;
+            const inRow = new Set(r.paragraphs);
+            const fields = analyzeForm((await sync()).formFacts()).fields.filter((f) => f.paragraphs.every((p) => inRow.has(p)));
+            return { ...r, fields };
+          },
+          undoRow: (undo) =>
+            commit('행을 지우는 중…', (m) => m.undoRow(undo), discard, (n) => `이 문서는 행을 지운 결과를 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 고쳐 주세요.`),
           // 편집기 화면은 별도 문서(iframe)라서 AI 가 고칠 곳을 문서 위에 겹쳐 표시하지는 못한다. 변경 내역 카드로 확인하고,
           // "문서에서 보기"를 누르면 편집기가 그 문단으로 이동한다.
           // 표 안의 문단은 편집기의 공개 이동 수단(본문 문단만 받는다) 대신, 빌드 때 편집기에 끼운 이동 함수(build-rhwp-studio.mjs 의 패치)로

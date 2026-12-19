@@ -2,9 +2,9 @@ import { create } from 'zustand';
 import { proposalParagraphs, type Criteria, type FormAnalysis, type FormField, type FormFieldKind, type Op, type Proposal, type StyleProfile } from '@alldoc/shared';
 import type { ConsistencyResult } from '../ai/consistency';
 import type { EngineHandle, HighlightState, HighlightTarget, PagesApi, TexScope } from '../engines/types';
-import { rebaseAnalysis, rebaseUndo, shiftParagraph, type FieldFill, type FillUndo, type ParagraphShift } from '../forms/fill';
+import { inTableRow, rebaseAfterRowAdd, rebaseAfterRowRemove, rebaseAnalysis, rebaseUndo, shiftParagraph, type FieldFill, type FillUndo, type ParagraphShift } from '../forms/fill';
 import { toast } from '../state/toast';
-import { carryDrafts, cellGuidesOf, fieldKey, initialText, isBlankDraft, matchField, writtenText, type FillDraft, type OrphanDraft } from './formFill';
+import { carryDrafts, cellGuidesOf, fieldKey, initialText, isBlankDraft, matchField, newOrphan, writtenText, type FillDraft, type OrphanDraft } from './formFill';
 import { fieldPlace, fieldTitle } from './formView';
 
 export type Tab = 'chat' | 'form' | 'format' | 'changes' | 'compile';
@@ -64,6 +64,22 @@ export interface FillRecord {
   message: string | null;
 }
 
+/** 표에 넣은 행 한 곳의 기록(W2 셋째 묶음). 그 행을 지우는 데 쓸 것을 들고 있다. */
+export interface RowRecord {
+  id: string;
+  table: number;
+  /** 지금 행 번호(1부터). 위쪽에 행을 넣거나 지우면 함께 바뀐다. */
+  row: number;
+  undo: FillUndo;
+  /** undoing: 지우는 중 */
+  status: 'done' | 'undoing';
+  /** 지우지 못한 이유 */
+  message: string | null;
+}
+
+/** 행 기록과 행 넣기 실패 이유를 찾는 열쇠 */
+export const rowKey = (table: number, row: number): string => `${table}:${row}`;
+
 /** 양식 채우기(W2) 상태: 쓰는 중인 글, 넣은 기록, 자리를 잃은 글 */
 export interface FillState {
   /** 채울 곳 번호 -> 쓰는 중인 글(처음 상태와 같으면 담지 않는다) */
@@ -71,13 +87,26 @@ export interface FillState {
   /** 채울 곳 번호 -> 넣지 못한 이유 */
   failures: Record<string, string>;
   records: FillRecord[];
+  /** 넣은 행의 기록 */
+  rows: RowRecord[];
+  /** 행 넣기에 실패한 이유(rowKey -> 이유). 다음에 행을 넣거나 지우면 비운다. */
+  rowFailures: Record<string, string>;
   orphans: OrphanDraft[];
   /** 넣거나 되돌리는 중 */
   working: boolean;
   /** 이 문서를 떠났다 돌아와 아직 다시 분석하지 않았을 때, drafts 의 번호가 가리키는 그때의 채울 곳들. 분석하면 같은 칸으로 이어 준다. */
   left: FormField[] | null;
 }
-const FILL_IDLE: FillState = { drafts: {}, failures: {}, records: [], orphans: [], working: false, left: null };
+const FILL_IDLE: FillState = { drafts: {}, failures: {}, records: [], rows: [], rowFailures: {}, orphans: [], working: false, left: null };
+
+/** 행을 넣거나 지워 표 칸 열쇠(fieldKey 의 "c|깊이|표|행|열")의 행 번호가 바뀐 만큼 옮긴다 */
+function moveKeyRow(key: string | null, table: number, from: number, delta: number): string | null {
+  if (key === null || !key.startsWith('c|')) return key;
+  const p = key.split('|');
+  if (Number(p[2]) !== table || Number(p[3]) < from) return key;
+  p[3] = String(Number(p[3]) + delta);
+  return p.join('|');
+}
 
 /** 앱 안에서 다른 화면으로 갔을 때 넣지 않은 글(문서 번호별). 이 창이 열려 있는 동안만 남는다. */
 const leftFills = new Map<string, Pick<FillState, 'drafts' | 'orphans' | 'left'>>();
@@ -140,6 +169,10 @@ interface EditorState {
   fillAll: () => Promise<void>;
   /** 넣은 글 한 곳을 되돌린다 */
   undoFill: (recordId: string) => Promise<void>;
+  /** 표의 table 번째 표 row 행 아래에 같은 모양의 빈 행을 넣는다 */
+  addRow: (table: number, row: number) => Promise<void>;
+  /** 넣은 행을 지운다. 그 행에 넣은 글이 있으면 먼저 되돌리라고 알린다. */
+  undoRow: (recordId: string) => Promise<void>;
   removeOrphan: (id: string) => void;
   /** 이 문서를 떠나기 전에 넣지 않은 글을 담아 둔다 */
   keepFill: (docId: string) => void;
@@ -281,15 +314,28 @@ let formSeq = 0;
 // 우리가 양식을 채우거나 되돌리는 동안에는 엔진이 문서가 바뀌었다고 알려도 분석 결과를 낡은 것으로 만들지 않는다.
 let ownChange = 0;
 let recSeq = 0;
+let rowSeq = 0;
+
+/**
+ * 다시 분석한 뒤에도 넣은 행의 기록이 그 행을 가리키는가. 문서를 편집기에서 직접 고치면(행을 더하거나 지우면) 기록의 행 번호·문단 번호가 어긋날 수 있다.
+ * 그 행의 빈 칸이 기록의 문단에 그대로 있거나, 그 문단에 넣은 글의 기록이 있을 때만 남긴다. 어긋난 기록은 버린다(행은 문서에 남고, 편집기에서 지울 수 있다).
+ */
+function rowStillThere(row: RowRecord, next: FormAnalysis, records: readonly FillRecord[]): boolean {
+  const mine = new Set(row.undo.paragraphs);
+  const at = next.fields.filter((f) => inTableRow(f, row.table, row.row));
+  if (at.length > 0) return at.every((f) => f.paragraphs.every((p) => mine.has(p)));
+  return records.some((r) => r.undo.paragraphs.some((p) => mine.has(p)));
+}
 
 /** 다시 분석한 결과가 왔을 때: 넣은 기록은 목록에서 떼고, 쓰던 글은 같은 칸으로 이어 주고, 못 이은 글은 자리를 잃은 글로 모은다. */
 function reanalyzed(fill: FillState, old: FormAnalysis | null, next: FormAnalysis): FillState {
   const records = fill.records.map((r) => ({ ...r, fieldId: null }));
+  const rows = fill.rows.filter((r) => rowStillThere(r, next, fill.records));
   const from = old?.fields ?? fill.left;
-  if (!from) return { ...fill, records, failures: {} };
+  if (!from) return { ...fill, records, rows, rowFailures: {}, failures: {} };
   const skip = new Set(fill.records.flatMap((r) => (r.fieldId ? [r.fieldId] : [])));
   const carried = carryDrafts(from, fill.drafts, next.fields, skip);
-  return { ...fill, records, failures: {}, left: null, drafts: carried.drafts, orphans: [...fill.orphans, ...carried.orphans] };
+  return { ...fill, records, rows, rowFailures: {}, failures: {}, left: null, drafts: carried.drafts, orphans: [...fill.orphans, ...carried.orphans] };
 }
 
 export const useEditor = create<EditorState>((set, get) => {
@@ -484,6 +530,105 @@ export const useEditor = create<EditorState>((set, get) => {
         });
         sync();
         toast('되돌렸어요.');
+      }),
+
+    addRow: (table, row) =>
+      enqueue(async () => {
+        const st = get();
+        const engine = st.engine;
+        const analysis = st.form.analysis;
+        if (!engine?.addRow || !analysis || st.form.stale || st.form.status === 'running' || st.fill.working) return;
+        const failKey = rowKey(table, row);
+        set((s) => ({ fill: { ...s.fill, working: true, rowFailures: {} } }));
+        ownChange++;
+        let result: Awaited<ReturnType<NonNullable<EngineHandle['addRow']>>>;
+        try {
+          result = await engine.addRow({ table, row });
+        } catch (e) {
+          result = { ok: false, reason: 'failed', message: e instanceof Error && e.message ? e.message : '행을 넣지 못했어요.' };
+        } finally {
+          ownChange--;
+        }
+        if (get().engine !== engine) return;
+        if (!result.ok) {
+          set((s) => ({ fill: { ...s.fill, working: false, rowFailures: { [failKey]: result.message } } }));
+          toast(result.message, 'error');
+          return;
+        }
+        const shifts = result.shifts;
+        const at = result.row;
+        const added = result;
+        set((s) => {
+          const next = s.form.analysis ? rebaseAfterRowAdd(s.form.analysis, { table, row: at, shifts, fields: added.fields }) : null;
+          const records = s.fill.records.map((r) => ({ ...r, key: moveKeyRow(r.key, table, at, 1), undo: rebaseUndo(r.undo, shifts) }));
+          const rows = s.fill.rows.map((r) => ({ ...r, row: r.table === table && r.row >= at ? r.row + 1 : r.row, undo: rebaseUndo(r.undo, shifts) }));
+          rows.push({ id: `w${++rowSeq}`, table, row: at, undo: added.undo, status: 'done', message: null });
+          return {
+            docRev: s.docRev + 1,
+            form: next ? { ...s.form, analysis: next } : s.form,
+            items: rebaseProposalItems(s.items, shifts),
+            fill: { ...s.fill, working: false, records, rows, rowFailures: {} },
+          };
+        });
+        sync();
+        toast('행을 넣었어요. 새 행의 칸은 비어 있어요.');
+      }),
+
+    undoRow: (recordId) =>
+      enqueue(async () => {
+        const st = get();
+        const engine = st.engine;
+        const rec = st.fill.rows.find((r) => r.id === recordId);
+        if (!engine?.undoRow || !rec || rec.status !== 'done' || st.fill.working || st.form.status === 'running') return;
+        const patchRow = (change: Partial<RowRecord>, fill?: Partial<FillState>) => set((s) => ({ fill: { ...s.fill, ...fill, rows: s.fill.rows.map((r) => (r.id === recordId ? { ...r, ...change } : r)) } }));
+        // 이 행에 글을 넣어 둔 기록이 있으면 엔진을 부르지 않고 먼저 되돌리라고 알린다.
+        const rowFields = (st.form.analysis?.fields ?? []).filter((f) => inTableRow(f, rec.table, rec.row));
+        const ids = new Set(rowFields.map((f) => f.id));
+        const mine = new Set(rec.undo.paragraphs);
+        if (st.fill.records.some((r) => (r.fieldId !== null && ids.has(r.fieldId)) || r.undo.paragraphs.some((p) => mine.has(p)))) {
+          const message = '이 행에 넣은 글을 먼저 되돌려 주세요.';
+          patchRow({ message });
+          toast(message, 'error');
+          return;
+        }
+        patchRow({ status: 'undoing', message: null }, { working: true });
+        ownChange++;
+        let result: Awaited<ReturnType<NonNullable<EngineHandle['undoRow']>>>;
+        try {
+          result = await engine.undoRow(rec.undo);
+        } catch (e) {
+          result = { ok: false, reason: 'failed', message: e instanceof Error && e.message ? e.message : '행을 지우지 못했어요.' };
+        } finally {
+          ownChange--;
+        }
+        if (get().engine !== engine) return;
+        if (!result.ok) {
+          patchRow({ status: 'done', message: result.message }, { working: false });
+          toast(result.message, 'error');
+          return;
+        }
+        const shifts = result.shifts;
+        set((s) => {
+          const analysis = s.form.analysis ? rebaseAfterRowRemove(s.form.analysis, rec.table, rec.row, shifts) : null;
+          // 그 행의 칸에 쓰던 글은 말없이 버리지 않고 자리를 잃은 글로 둔다.
+          const lost: OrphanDraft[] = [];
+          for (const f of rowFields) {
+            const d = s.fill.drafts[f.id];
+            if (d && writtenText(f, d) !== null) lost.push(newOrphan(f, d.text));
+          }
+          const drafts = Object.fromEntries(Object.entries(s.fill.drafts).filter(([k]) => !ids.has(k)));
+          const failures = Object.fromEntries(Object.entries(s.fill.failures).filter(([k]) => !ids.has(k)));
+          const records = s.fill.records.map((r) => ({ ...r, key: moveKeyRow(r.key, rec.table, rec.row + 1, -1), undo: rebaseUndo(r.undo, shifts) }));
+          const rows = s.fill.rows.filter((r) => r.id !== recordId).map((r) => ({ ...r, row: r.table === rec.table && r.row > rec.row ? r.row - 1 : r.row, undo: rebaseUndo(r.undo, shifts) }));
+          return {
+            docRev: s.docRev + 1,
+            form: analysis ? { ...s.form, analysis } : s.form,
+            items: rebaseProposalItems(s.items, shifts),
+            fill: { ...s.fill, working: false, drafts, failures, records, rows, rowFailures: {}, orphans: [...s.fill.orphans, ...lost] },
+          };
+        });
+        sync();
+        toast('행을 지웠어요.');
       }),
 
     addProposals: (ps) => {

@@ -474,6 +474,46 @@ describe.skipIf(files.length === 0 && !REQUIRED)('실제 한글 문서(예제 �
     expect(Buffer.from(model.exportBytes().bytes).equals(Buffer.from(before))).toBe(true);
   }, 60_000);
 
+  // 행 추가(W2 셋째 묶음): 본문에 놓인 표의 첫 행·마지막 행 아래에 행을 넣고 지운다(문서마다 표 셋까지).
+  // 넣으면 그 표의 행이 하나 늘고, 새 칸은 모두 비어 있고, 모델이 기억하는 것이 문서를 새로 읽은 것과 같고, 저장해도 빠지는 것이 없다.
+  // 지우면 처음과 같다. 넣지 못한 표는 문서가 그대로여야 한다. 표 안의 표·글상자 안의 표는 넣지 않고 그대로 둔다.
+  it.each(files)('%s: 본문 표에 행을 넣고 지우면 처음과 같고, 넣지 못하는 표는 건드리지 않는다', (name) => {
+    const { Doc, bytes, kind } = open(name);
+    const doc = new Doc(bytes);
+    const model = new HwpModel(doc, kind);
+    const first = model.formFacts();
+    const dump = JSON.stringify(model.shapeDump());
+    const same = (): void => {
+      expect(JSON.stringify(model.shapeDump())).toBe(dump);
+      expect(model.formFacts()).toEqual(first);
+    };
+    const body = first.tables.filter((t) => t.depth === 1 && !t.inBox).slice(0, 3);
+    for (const t of body) {
+      for (const row of [...new Set([1, t.rows])]) {
+        const added = model.addRow({ table: t.number, row });
+        if (!added.ok) {
+          same();
+          continue;
+        }
+        const now = model.formFacts();
+        expect(now.tables.find((x) => x.number === t.number)?.rows, `${name} 표 ${t.number} ${row}행`).toBe(t.rows + 1);
+        expect(added.paragraphs.map((p) => now.paragraphs[p]?.text)).toEqual(added.paragraphs.map(() => ''));
+        expect(now.paragraphs.length).toBe(first.paragraphs.length + added.paragraphs.length);
+        expect(now).toEqual(new HwpModel(doc, kind).formFacts());
+        expect(model.exportBytes().lossCount).toBe(0);
+        const undone = model.undoRow(added.undo);
+        expect(undone.ok, `${name} 표 ${t.number} ${row}행 지우기: ${undone.ok ? '' : undone.message}`).toBe(true);
+        same();
+      }
+    }
+    const nested = first.tables.find((t) => t.depth > 1 || t.inBox);
+    if (nested) {
+      const r = model.addRow({ table: nested.number, row: 1 });
+      expect(r.ok ? 'ok' : r.reason).toBe('unsupported');
+      same();
+    }
+  }, 120_000);
+
   it.skipIf(!files.includes(GIANT))('거대한 표 문서에서도 표 안의 글 150곳을 한 묶음으로 빠르게 고친다', async () => {
     const { Doc, bytes, kind } = open(GIANT);
     const model = new HwpModel(new Doc(bytes), kind);

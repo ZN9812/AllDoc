@@ -6,7 +6,7 @@ import { isBulletKeep } from '../forms/text';
 import { toast } from '../state/toast';
 import { cellGuidesOf, draftText, valuePart, writtenText } from './formFill';
 import { FORM_KIND_NAME, clip, fieldPlace, fieldTitle, formCounts, groupFields, initialOpenSections, isEmptyAnalysis, kindSummary, limitLabel, pagesNote, sameNote, sectionFieldCount, type FieldSection } from './formView';
-import { selectWrittenCount, useEditor, type FillRecord } from './store';
+import { rowKey, selectWrittenCount, useEditor, type FillRecord } from './store';
 
 /**
  * 양식 탭(docs/WORKFLOW.md W1·W2): 채울 곳·작성요령·규격을 찾아 보여 주고, 채울 곳에 글을 직접 써서 문서에 넣는다(엔진이 지원할 때).
@@ -20,6 +20,7 @@ export default function FormPane() {
   const running = form.status === 'running';
   const supported = !!engine?.analyzeForm;
   const canFill = !!engine?.fillForm;
+  const canRows = !!engine?.addRow;
   const working = useEditor((s) => s.fill.working);
   const written = useEditor(selectWrittenCount);
   const fillAll = useEditor((s) => s.fillAll);
@@ -136,7 +137,7 @@ export default function FormPane() {
             {written > 0 ? `쓴 글 ${written}곳 모두 넣기` : '쓴 글 모두 넣기'}
           </button>
           <p className="quota" data-testid="form-fill-hint">
-            칸마다 글을 쓰고 넣기를 누르면 문서에 들어가요. 여러 줄을 쓰면 문단이 늘어나고, 글머리 줄은 줄마다 글머리가 붙어요. 고르는 칸은 보기를 눌러 고르고, 넣은 것은 되돌릴 수 있어요.
+            칸마다 글을 쓰고 넣기를 누르면 문서에 들어가요. 여러 줄을 쓰면 문단이 늘어나고, 글머리 줄은 줄마다 글머리가 붙어요. 고르는 칸은 보기를 눌러 고르고, 넣은 것은 되돌릴 수 있어요.{canRows ? ' 표의 되풀이 행은 "아래에 행 추가"로 같은 모양의 빈 행을 더할 수 있어요.' : ''}
           </p>
         </div>
       )}
@@ -232,9 +233,11 @@ function SectionBlock({ sec, index, open, onToggle, locked, reveal, canFill }: {
               e.type === 'field' ? (
                 <li key={e.field.id}>
                   <FieldCard field={e.field} locked={locked} reveal={reveal} canFill={canFill} />
+                  {e.field.row && <RowTools sample={e.field} table={e.field.row.table} row={e.field.row.row} locked={locked} />}
                 </li>
               ) : (
-                <li key={e.key}>
+                // 행을 넣거나 지워도 같은 행이 같은 칸 상태를 쓰도록, 행 번호가 아니라 첫 칸의 번호로 구분한다.
+                <li key={e.fields[0]?.id ?? e.key}>
                   <RowGroup title={e.title} fields={e.fields} locked={locked} reveal={reveal} canFill={canFill} />
                 </li>
               ),
@@ -246,24 +249,77 @@ function SectionBlock({ sec, index, open, onToggle, locked, reveal, canFill }: {
   );
 }
 
-/** 같은 표의 같은 행 묶음. 닫혀 있는 동안은 안쪽 단추를 그리지 않는다. */
+/** 같은 표의 같은 행 묶음. 닫혀 있는 동안은 안쪽 단추를 그리지 않는다. 넣은 행은 처음부터 펼쳐 보인다. */
 function RowGroup({ title, fields, locked, reveal, canFill }: { title: string; fields: FormField[]; locked: boolean; reveal: (paragraphs: number[]) => void; canFill: boolean }) {
-  const [open, setOpen] = useState(false);
+  const at = fields[0]?.row;
+  const added = useEditor((s) => (at ? s.fill.rows.some((r) => r.table === at.table && r.row === at.row) : false));
+  const [open, setOpen] = useState(added);
+  const sample = fields[0];
   return (
-    <details className="fm-row" data-testid="form-row-group" onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details className="fm-row" open={open} onToggle={(e) => setOpen(e.currentTarget.open)} data-testid="form-row-group">
       <summary>
         {title} <small>{fields.length}칸</small>
+        {added && <em className="fm-kind fm-ok fm-rowtag">넣은 행</em>}
       </summary>
       {open && (
-        <ul className="fm-list">
-          {fields.map((f) => (
-            <li key={f.id}>
-              <FieldCard field={f} locked={locked} reveal={reveal} canFill={canFill} />
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="fm-list">
+            {fields.map((f) => (
+              <li key={f.id}>
+                <FieldCard field={f} locked={locked} reveal={reveal} canFill={canFill} />
+              </li>
+            ))}
+          </ul>
+          {at && sample && <RowTools sample={sample} table={at.table} row={at.row} locked={locked} />}
+        </>
       )}
     </details>
+  );
+}
+
+/**
+ * 행 아래에 행 추가 단추와, 넣은 행이면 "행 지우기". 엔진이 행 넣기를 지원하지 않으면 아무것도 그리지 않고,
+ * 본문 표(깊이 1)가 아니면 단추 대신 안내를 보인다. 목록이 잠긴 동안에는 누를 수 없다.
+ */
+function RowTools({ sample, table, row, locked }: { sample: FormField; table: number; row: number; locked: boolean }) {
+  const canAdd = useEditor((s) => !!s.engine?.addRow);
+  const rec = useEditor((s) => s.fill.rows.find((r) => r.table === table && r.row === row));
+  const addFailure = useEditor((s) => s.fill.rowFailures[rowKey(table, row)]);
+  const addRow = useEditor((s) => s.addRow);
+  const undoRow = useEditor((s) => s.undoRow);
+  const nested = sample.cell?.depth !== 1;
+  if (!canAdd) return null;
+  return (
+    <div className="fm-rowtools">
+      {rec && (
+        <div className="fm-rowadded" data-testid="form-row-added">
+          <em className="fm-kind fm-ok">넣은 행</em>
+          {rec.status === 'undoing' && <span className="quota">지우는 중…</span>}
+          <button type="button" className="btn ghost sm" disabled={locked || rec.status !== 'done'} onClick={() => void undoRow(rec.id)} data-testid="form-row-undo">
+            행 지우기
+          </button>
+          {rec.message && (
+            <p className="fm-fail" role="alert" data-testid="form-row-error">
+              {rec.message}
+            </p>
+          )}
+        </div>
+      )}
+      {nested ? (
+        <p className="quota" data-testid="form-row-note">
+          표 안의 표에는 행을 넣을 수 없어요. 문서에서 직접 넣어 주세요.
+        </p>
+      ) : (
+        <button type="button" className="btn ghost sm" disabled={locked} onClick={() => void addRow(table, row)} data-testid="form-row-add">
+          아래에 행 추가
+        </button>
+      )}
+      {addFailure && (
+        <p className="fm-fail" role="alert" data-testid="form-row-add-error">
+          {addFailure}
+        </p>
+      )}
+    </div>
   );
 }
 

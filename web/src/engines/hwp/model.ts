@@ -28,8 +28,9 @@ import {
 import { applyAtomic, stale, unsupported, type OneResult } from '../applyOps';
 import type { ApplyFailure, ApplyResult } from '../types';
 import type { FormFacts, FormParagraph, FormRun, FormTable } from '../../forms/facts';
-import type { FieldFill, FillResult, FillUndo, UndoResult } from '../../forms/fill';
+import type { FieldFill, FillResult, FillUndo, RowAdd, RowAddResult, UndoResult } from '../../forms/fill';
 import { fillFields, undoField } from './fill';
+import { addTableRow, undoTableRow } from './rows';
 
 /** 코어 문서 객체 중 이 모듈이 쓰는 부분만 좁혀 둔 약속(시험에서는 진짜 코어를, 화면에서는 브라우저의 코어를 끼운다). */
 export interface HwpDocLike {
@@ -133,6 +134,15 @@ export interface HwpDocLike {
   saveSnapshot(): number;
   restoreSnapshot(id: number): string;
   discardSnapshot(id: number): void;
+
+  // 표의 행 추가(rows.ts)가 쓰는 것: 본문에 놓인 표만 (구역, 문단, 컨트롤 번호)로 가리킨다(행·칸을 고치는 경로 함수는 없다).
+  // 칸 속성 고치기, 칸 테두리 번호를 그대로 입히기(새 테두리 항목을 만들지 않고 이웃 칸을 건드리지 않는다), 칸 문단 스타일 입히기
+  insertTableRow(section: number, parentPara: number, control: number, row: number, below: boolean): string;
+  deleteTableRow(section: number, parentPara: number, control: number, row: number): string;
+  mergeTableCells(section: number, parentPara: number, control: number, startRow: number, startCol: number, endRow: number, endCol: number): string;
+  setCellProperties(section: number, parentPara: number, control: number, cell: number, json: string): string;
+  applyCellBorderFillIds(section: number, parentPara: number, control: number, json: string): string;
+  applyCellStyle(section: number, parentPara: number, control: number, cell: number, cellPara: number, styleId: number): string;
 }
 
 export interface ExportReportLike {
@@ -1484,6 +1494,16 @@ export class HwpModel {
   /** fillForm 으로 넣은 한 곳을 되돌린다. 그 사이 그 자리가 바뀌었으면 문서를 건드리지 않고 stale 이다. */
   undoFill(undo: FillUndo): UndoResult {
     return undoField(this.fillHost(), undo);
+  }
+
+  /** 본문에 놓인 표의 한 행 아래에 같은 모양의 빈 행을 넣는다(규칙은 rows.ts 맨 위). */
+  addRow(at: RowAdd): RowAddResult {
+    return addTableRow(this.fillHost(), at);
+  }
+
+  /** addRow 로 넣은 행을 지운다. 그 행에 글이 있거나 표가 바뀌었으면 문서를 건드리지 않고 stale 이다. */
+  undoRow(undo: FillUndo): UndoResult {
+    return undoTableRow(this.fillHost(), undo);
   }
 
   private fillHost(): FillHost {

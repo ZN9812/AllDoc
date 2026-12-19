@@ -39,6 +39,87 @@ export type FillOne = { id: string; ok: true; paragraphs: number[]; undo: FillUn
 export type FillResult = { ok: true; results: FillOne[]; shifts: ParagraphShift[] } | FillFailure;
 export type UndoResult = { ok: true; shifts: ParagraphShift[] } | FillFailure;
 
+/** 표의 되풀이 행 아래에 같은 모양의 빈 행을 넣는다(W2 셋째 묶음). 본문에 놓인 표만 된다. */
+export interface RowAdd {
+  /** 표 번호(CellPlace.table) */
+  table: number;
+  /** 이 행(1부터, CellPlace.row) 바로 아래에 넣고, 이 행의 모양(칸 나눔·테두리·글자 모양·문단 모양)을 따른다 */
+  row: number;
+}
+
+/**
+ * 행을 넣은 결과. 문서에 반영하지 못했으면 FillFailure 이고 문서는 그대로다.
+ * - row: 새 행의 번호(1부터). 그 표에서 이 번호 이상이던 행은 하나씩 밀렸다.
+ * - paragraphs: 새 행 칸들의 문단 칸 번호(넣은 뒤의 번호, 문서 순서). 모두 빈 문단이다.
+ * - shifts: 새 문단이 생겨 밀린 문단 번호
+ * - undo: undoRow 에 그대로 돌려준다. undo.paragraphs 는 새 행의 문단들이고, 화면이 rebaseUndo 로 옮긴다.
+ * - fields: 새 행에서 찾은 채울 곳(편집기 연결부가 양식 분석으로 채운다. 모델은 채우지 않는다). id 는 이 목록 안에서만 쓰는 임시 이름이다.
+ */
+export type RowAddResult = { ok: true; table: number; row: number; paragraphs: number[]; shifts: ParagraphShift[]; undo: FillUndo; fields?: FormField[] } | FillFailure;
+
+/** 행을 넣은 결과(RowAddResult 의 성공 쪽)에서 분석 결과를 고치는 데 쓰는 부분 */
+export interface RowAddedInfo {
+  table: number;
+  /** 새 행의 번호(1부터) */
+  row: number;
+  shifts: readonly ParagraphShift[];
+  fields?: readonly FormField[] | undefined;
+}
+
+const newFieldId = (taken: ReadonlySet<string>, from: number): { id: string; next: number } => {
+  let n = from;
+  while (taken.has(`n${n}`)) n++;
+  return { id: `n${n}`, next: n + 1 };
+};
+
+/** 한 표의 행 번호를 delta 만큼 옮긴다(from 행 이상만). 채울 곳의 cell.row 와 row.row 를 따로 본다. */
+function moveRows(fields: readonly FormField[], table: number, from: number, delta: number): FormField[] {
+  return fields.map((f) => {
+    const cellMoves = f.cell !== undefined && f.cell.table === table && f.cell.row >= from;
+    const rowMoves = f.row !== undefined && f.row.table === table && f.row.row >= from;
+    if (!cellMoves && !rowMoves) return f;
+    return { ...f, ...(cellMoves && f.cell ? { cell: { ...f.cell, row: f.cell.row + delta } } : {}), ...(rowMoves && f.row ? { row: { table: f.row.table, row: f.row.row + delta } } : {}) };
+  });
+}
+
+/**
+ * 행을 넣은 뒤 분석 결과를 다시 분석하지 않고 고친다.
+ * 문단 번호를 옮기고, 같은 표에서 새 행 번호 이상인 행을 하나씩 밀고, 새 행의 채울 곳을 문서 순서(첫 문단 번호)에 맞게 끼운다.
+ * 기존 채울 곳의 id 는 바꾸지 않는다(쓰던 글과 넣은 기록이 id 로 묶여 있다). 새 채울 곳에는 겹치지 않는 id 를 새로 붙인다.
+ */
+export function rebaseAfterRowAdd(a: FormAnalysis, info: RowAddedInfo): FormAnalysis {
+  const moved = rebaseAnalysis(a, info.shifts);
+  // 새 행의 구역은 기준 행(바로 위 행)의 채울 곳을 따른다
+  const base = moved.fields.find((f) => f.cell?.table === info.table && f.cell.row === info.row - 1 && f.section !== undefined) ?? moved.fields.find((f) => f.row?.table === info.table && f.row.row === info.row - 1 && f.section !== undefined);
+  const fields = moveRows(moved.fields, info.table, info.row, 1);
+  const taken = new Set(fields.map((f) => f.id));
+  let counter = 1;
+  for (const nf of info.fields ?? []) {
+    if (!nf.cell) continue; // 표 칸이 아니면 행 묶음에 들일 수 없다
+    const { id, next } = newFieldId(taken, counter);
+    counter = next;
+    taken.add(id);
+    const section = nf.section ?? base?.section;
+    const made: FormField = { ...nf, id, row: { table: info.table, row: info.row }, ...(section !== undefined ? { section } : {}) };
+    const at = fields.findIndex((f) => (f.paragraphs[0] ?? 0) > (made.paragraphs[0] ?? 0));
+    if (at < 0) fields.push(made);
+    else fields.splice(at, 0, made);
+  }
+  return { ...moved, fields };
+}
+
+/** 이 채울 곳이 표 table 의 row 행에 있는가 */
+export const inTableRow = (f: Pick<FormField, 'cell' | 'row'>, table: number, row: number): boolean => (f.cell?.table === table && f.cell.row === row) || (f.row?.table === table && f.row.row === row);
+
+/**
+ * 넣은 행을 지운 뒤 분석 결과를 고친다. 그 행의 채울 곳을 빼고, 아래 행의 번호를 하나씩 당기고, 문단 번호를 옮긴다.
+ * 다른 표(표 안의 표 포함)의 채울 곳은 행 번호를 바꾸지 않는다.
+ */
+export function rebaseAfterRowRemove(a: FormAnalysis, table: number, row: number, shifts: readonly ParagraphShift[]): FormAnalysis {
+  const kept = a.fields.filter((f) => !inTableRow(f, table, row));
+  return rebaseAnalysis({ ...a, fields: moveRows(kept, table, row + 1, -1) }, shifts);
+}
+
 /** 옛 문단 번호를 새 번호로. 없어진 문단이면 null. shifts 는 일어난 순서다. */
 export function shiftParagraph(index: number, shifts: readonly ParagraphShift[]): number | null {
   let at = index;

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { askAi, downloadAs, loginAs, openFile, textFile } from './helpers';
-import { FORM_SAMPLE, makeHwp, makeHwpCheckForm, makeHwpForm, makeHwpLongForm, readHwpCells } from './hwp-fixtures';
+import { FORM_SAMPLE, makeHwp, makeHwpCheckForm, makeHwpForm, makeHwpLongForm, makeHwpRowForm, readHwpCells, readHwpTableRows } from './hwp-fixtures';
 
 // 양식 탭(docs/WORKFLOW.md W1): 채울 곳·작성요령·규격 분석. 시험 문서는 코어로 직접 만든 것이며(e2e/hwp-fixtures.ts 의 makeHwpForm),
 // 이용 조건을 모르는 실제 양식 파일(.cache/forms)은 쓰지 않는다.
@@ -285,6 +285,57 @@ test.describe('양식 탭(한글)', () => {
     // 고른 것을 풀면 넣을 것이 없다
     await agree.getByLabel('동의함', { exact: true }).uncheck();
     await expect(agree.getByTestId('form-fill')).toBeDisabled();
+  });
+
+  test('표의 되풀이 행 아래에 빈 행을 넣고, 글을 넣은 행은 먼저 되돌려야 지울 수 있다', async ({ page }) => {
+    await openFile(page, makeHwpRowForm());
+    await openFormTab(page);
+    await analyze(page);
+    const download = async () => (await downloadAs(page, /^HWP로 내려받기/)).bytes;
+    const first = await download();
+    expect(readHwpTableRows(first)).toEqual([4]);
+    expect(readHwpCells(first)).toEqual(['순번', '성명', '담당 업무', '합계']);
+
+    // 되풀이 행 둘이 "표 1 · N행" 묶음으로 보이고, 합계 행은 묶음이 아니다
+    const groups = page.getByTestId('form-row-group');
+    await expect(groups).toHaveCount(2);
+    await groups.nth(1).locator('summary').click();
+    await expect(groups.nth(1).getByTestId('form-row-add')).toBeEnabled();
+    await groups.nth(1).getByTestId('form-row-add').click();
+
+    // 새 행 묶음이 펼쳐진 채 나타난다
+    await expect(groups).toHaveCount(3, { timeout: 30_000 });
+    const added = groups.filter({ has: page.getByTestId('form-row-added') });
+    await expect(added).toHaveCount(1);
+    await expect(added).toContainText('표 1 · 4행');
+    await expect(added.getByTestId('form-card')).toHaveCount(3);
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    await page.screenshot({ path: shot('14-row-added.png') });
+    const grown = await download();
+    expect(readHwpTableRows(grown)).toEqual([5]);
+    expect(readHwpCells(grown)).toEqual(['순번', '성명', '담당 업무', '합계']); // 새 행의 칸은 모두 비어 있다
+
+    // 새 행의 칸에 글을 넣으면 그 행은 지울 수 없다
+    const name = added.getByTestId('form-card').filter({ has: page.locator('b', { hasText: /^성명$/ }) });
+    await name.getByTestId('form-input').fill('홍길동');
+    await name.getByTestId('form-fill').click();
+    await expect(name.getByTestId('form-filled')).toBeVisible({ timeout: 30_000 });
+    expect(readHwpCells(await download())).toEqual(['순번', '성명', '담당 업무', '홍길동', '합계']);
+    await added.getByTestId('form-row-undo').click();
+    await expect(added.getByTestId('form-row-error')).toHaveText('이 행에 넣은 글을 먼저 되돌려 주세요.');
+    expect(readHwpTableRows(await download())).toEqual([5]);
+    await page.screenshot({ path: shot('15-row-undo-blocked.png') });
+
+    // 넣은 글을 되돌린 뒤에는 행을 지울 수 있고, 파일은 처음과 같다
+    await name.getByTestId('form-undo').click();
+    await expect(name.getByTestId('form-filled')).toHaveCount(0, { timeout: 30_000 });
+    await added.getByTestId('form-row-undo').click();
+    await expect(page.getByTestId('form-row-added')).toHaveCount(0, { timeout: 30_000 });
+    await expect(groups).toHaveCount(2);
+    await expect(page.getByTestId('form-stale')).toHaveCount(0);
+    const back = await download();
+    expect(readHwpTableRows(back)).toEqual([4]);
+    expect(readHwpCells(back)).toEqual(readHwpCells(first));
   });
 
   test('다시 분석하면 쓰던 글이 같은 칸으로 이어지고, 넣은 글은 "넣은 글" 묶음에서 되돌릴 수 있다', async ({ page }) => {
