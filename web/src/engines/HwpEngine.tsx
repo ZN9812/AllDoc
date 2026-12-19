@@ -2,6 +2,7 @@ import { createStudio, type RhwpEditor } from '@rhwp/editor';
 import { useEffect, useRef, useState } from 'react';
 import { areaLabel, areaName, KIND_MIME, type AreaPlace } from '@alldoc/shared';
 import { analyzeForm } from '../forms/analyze';
+import { newRowCells } from '../forms/rowcells';
 import { keepRemaining, type Analyzed } from '../forms/remain';
 import { loadHwpCore } from './hwp/core';
 import { HwpModel, type CellFocus, type HwpFormat } from './hwp/model';
@@ -275,8 +276,10 @@ export default function HwpEngine({ doc, onReady, onDirty, onPages, onError, onN
             const r = await commit('행을 넣는 중…', (m) => m.addRow(at), discard, (n) => `이 문서는 행을 넣은 결과를 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 넣어 주세요.`);
             if (!r.ok) return r;
             const inRow = new Set(r.paragraphs);
-            const fields = analyzeForm((await sync()).formFacts()).fields.filter((f) => f.paragraphs.every((p) => inRow.has(p)));
-            return { ...r, fields };
+            const facts = (await sync()).formFacts();
+            const fields = analyzeForm(facts).fields.filter((f) => f.paragraphs.every((p) => inRow.has(p)));
+            // 다른 행을 이미 채운 표는 새 분석이 새 빈 칸을 내지 않으므로, 새 행의 칸 목록도 함께 준다(화면이 기준 행을 본떠 채운다).
+            return { ...r, fields, cells: newRowCells(facts, r.table, r.row) };
           },
           undoRow: (undo) =>
             commit('행을 지우는 중…', (m) => m.undoRow(undo), discard, (n) => `이 문서는 행을 지운 결과를 안전하게 저장할 수 없어요(보존되지 않는 요소 ${n}개). 문서에서 직접 고쳐 주세요.`),

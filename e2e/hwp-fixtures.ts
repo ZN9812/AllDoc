@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { HwpDocument, initSync } from '@rhwp/core';
 import { HwpModel } from '../web/src/engines/hwp/model';
-import { buildBoxSample, buildCaptionSample, TABLE_CAPTION_CELL } from '../web/src/engines/hwp/testing';
+import { buildBoxSample, buildCaptionSample, openNestedTableSample, TABLE_CAPTION_CELL } from '../web/src/engines/hwp/testing';
 import type { Upload } from './helpers';
 
 let ready = false;
@@ -151,6 +151,48 @@ export function readHwpTableRows(bytes: Buffer | Uint8Array): number[] {
           // 표가 아닌 컨트롤
         }
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * 표 안의 표(깊이 2 이상)마다 행 수를 문서 순서로 읽는다. 바깥 표 칸의 문단에 놓인 표를 경로 함수로 찾는다. 앱 코드와 따로 만든 읽기다.
+ */
+export function readHwpInnerTableRows(bytes: Buffer | Uint8Array): number[] {
+  const d = core2(bytes);
+  const out: number[] = [];
+  type Step = { controlIndex: number; cellIndex: number; cellParaIndex: number };
+  const visit = (host: number, table: Step[], depth: number): void => {
+    const last = table[table.length - 1] as Step;
+    const base = table.slice(0, -1);
+    const dim = JSON.parse(depth === 1 ? d.getTableDimensions(0, host, last.controlIndex) : d.getTableDimensionsByPath(0, host, JSON.stringify(table))) as { cellCount: number; rowCount: number };
+    if (depth > 1) out.push(dim.rowCount);
+    for (let k = 0; k < dim.cellCount; k++) {
+      const n = d.getCellParagraphCountByPath(0, host, JSON.stringify([...base, { controlIndex: last.controlIndex, cellIndex: k, cellParaIndex: 0 }]));
+      for (let q = 0; q < n; q++) {
+        for (let j = 0; j < 16; j++) {
+          const probe = [...base, { controlIndex: last.controlIndex, cellIndex: k, cellParaIndex: q }, { controlIndex: j, cellIndex: 0, cellParaIndex: 0 }];
+          try {
+            d.getTableDimensionsByPath(0, host, JSON.stringify(probe));
+          } catch (e) {
+            if (/표가 아닙니다/.test(e instanceof Error ? e.message : String(e))) continue;
+            break;
+          }
+          visit(host, probe, depth + 1);
+        }
+      }
+    }
+  };
+  for (let p = 0; p < d.getParagraphCount(0); p++) {
+    const positions = JSON.parse(d.getControlTextPositions(0, p)) as unknown[];
+    for (let c = 0; c < positions.length; c++) {
+      try {
+        d.getTableDimensions(0, p, c);
+      } catch {
+        continue;
+      }
+      visit(p, [{ controlIndex: c, cellIndex: 0, cellParaIndex: 0 }], 1);
     }
   }
   return out;
@@ -587,21 +629,62 @@ export const ROW_FORM_SAMPLE = {
   total: '합계',
 };
 
-export function makeHwpRowForm(name = 'row-form.hwp'): Upload {
+/** blankRows 는 빈 되풀이 행 수(기본 2). 많이 채운 표는 새 분석이 새 빈 칸을 채울 곳으로 내지 않으므로(빈 행 넷부터 확인함) 그런 표를 만들 때 늘린다. */
+export function makeHwpRowForm(name = 'row-form.hwp', blankRows = 2): Upload {
   const Doc = core();
   const d = Doc.createEmpty();
   d.createBlankDocument();
   d.insertText(0, 0, 0, ROW_FORM_SAMPLE.title);
   d.splitParagraph(0, 0, d.getParagraphLength(0, 0));
   const cols = 3;
-  const texts = [...ROW_FORM_SAMPLE.header, '', '', '', '', '', '', ROW_FORM_SAMPLE.total, '', ''];
-  const t = JSON.parse(d.createTable(0, 1, 0, 4, cols)) as { paraIdx: number; controlIdx: number };
+  const texts = [...ROW_FORM_SAMPLE.header, ...Array<string>(blankRows * cols).fill(''), ROW_FORM_SAMPLE.total, '', ''];
+  const t = JSON.parse(d.createTable(0, 1, 0, blankRows + 2, cols)) as { paraIdx: number; controlIdx: number };
   texts.forEach((text, cell) => {
     const w = (JSON.parse(d.getCellProperties(0, t.paraIdx, t.controlIdx, cell)) as { width: number }).width;
     // 새로 만든 표 칸은 높이가 1mm 라 꾸밈 칸으로 보이므로, 한 줄 높이를 적어 둔다.
     d.setCellProperties(0, t.paraIdx, t.controlIdx, cell, JSON.stringify({ width: w, height: 1700 }));
     if (text) d.insertTextInCell(0, t.paraIdx, t.controlIdx, cell, 0, 0, text);
   });
+  return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
+}
+
+/**
+ * 표 안의 표에 되풀이 행이 있는 양식: 제목 아래 바깥 표(구분·내용 / 인력 + 안쪽 표 / 비고·없음)의 "인력" 옆 칸에
+ * 안쪽 표(4행 3열: 머리글 행, 빈 되풀이 행 둘, 합계 행)를 둔다. 안쪽 표의 칸 높이는 한 줄 높이로 맞춰 꾸밈 칸으로 읽히지 않게 한다.
+ */
+export function makeHwpNestedRowForm(name = 'nested-row-form.hwp'): Upload {
+  const inner = [ROW_FORM_SAMPLE.header, ['', '', ''], ['', '', ''], [ROW_FORM_SAMPLE.total, '', '']];
+  const { doc } = openNestedTableSample(
+    { before: [ROW_FORM_SAMPLE.title], cells: [['구분', '내용'], ['인력', ''], ['비고', '없음']], at: [1, 1], inner },
+    'hwp',
+    (d, r) => {
+      const tbl = JSON.stringify([...r.outer, { controlIndex: r.control }]);
+      for (let cell = 0; cell < 12; cell++) {
+        const path = JSON.stringify([...r.outer, { controlIndex: r.control, cellIndex: cell, cellParaIndex: 0 }]);
+        const w = (JSON.parse(d.getCellPropertiesByPath(0, r.host, path, cell)) as { width: number }).width;
+        d.setCellPropertiesByPath(0, r.host, tbl, cell, JSON.stringify({ width: w, height: 1700 }));
+      }
+    },
+  );
+  return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(doc.exportHwp()) };
+}
+
+/**
+ * 글상자 안의 표에 되풀이 행이 있는 양식: 제목 아래 본문 글상자 안에 표(4행 3열: 머리글 행, 빈 되풀이 행 둘, 합계 행)를 둔다.
+ * 행 추가는 이 표에서 되지 않는다(앱이 이유를 알리고 문서를 건드리지 않는지 보는 데 쓴다).
+ */
+export function makeHwpBoxRowForm(name = 'box-row-form.hwp'): Upload {
+  const cells = [ROW_FORM_SAMPLE.header, ['', '', ''], ['', '', ''], [ROW_FORM_SAMPLE.total, '', '']];
+  const { bytes, boxes } = buildBoxSample({ body: [ROW_FORM_SAMPLE.title, '끝'], boxes: [{ para: 1, lines: [''] }], innerTable: { outer: 0, cells } }, 'hwp');
+  const box = boxes[0] as { para: number; control: number };
+  const d = core2(bytes);
+  // 글상자 첫 문단에 붙인 표(그 문단의 첫 컨트롤)의 칸 높이를 한 줄 높이로 맞춰 꾸밈 칸으로 읽히지 않게 한다.
+  const tbl = JSON.stringify([{ controlIndex: box.control, cellIndex: 0, cellParaIndex: 0 }, { controlIndex: 0 }]);
+  for (let cell = 0; cell < 12; cell++) {
+    const path = JSON.stringify([{ controlIndex: box.control, cellIndex: 0, cellParaIndex: 0 }, { controlIndex: 0, cellIndex: cell, cellParaIndex: 0 }]);
+    const w = (JSON.parse(d.getCellPropertiesByPath(0, box.para, path, cell)) as { width: number }).width;
+    d.setCellPropertiesByPath(0, box.para, tbl, cell, JSON.stringify({ width: w, height: 1700 }));
+  }
   return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
 }
 

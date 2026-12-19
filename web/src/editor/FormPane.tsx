@@ -233,7 +233,7 @@ function SectionBlock({ sec, index, open, onToggle, locked, reveal, canFill }: {
               e.type === 'field' ? (
                 <li key={e.field.id}>
                   <FieldCard field={e.field} locked={locked} reveal={reveal} canFill={canFill} />
-                  {e.field.row && <RowTools sample={e.field} table={e.field.row.table} row={e.field.row.row} locked={locked} />}
+                  {e.field.row && <RowTools table={e.field.row.table} row={e.field.row.row} locked={locked} />}
                 </li>
               ) : (
                 // 행을 넣거나 지워도 같은 행이 같은 칸 상태를 쓰도록, 행 번호가 아니라 첫 칸의 번호로 구분한다.
@@ -270,7 +270,7 @@ function RowGroup({ title, fields, locked, reveal, canFill }: { title: string; f
               </li>
             ))}
           </ul>
-          {at && sample && <RowTools sample={sample} table={at.table} row={at.row} locked={locked} />}
+          {at && sample && <RowTools table={at.table} row={at.row} locked={locked} />}
         </>
       )}
     </details>
@@ -281,13 +281,12 @@ function RowGroup({ title, fields, locked, reveal, canFill }: { title: string; f
  * 행 아래에 행 추가 단추와, 넣은 행이면 "행 지우기". 엔진이 행 넣기를 지원하지 않으면 아무것도 그리지 않고,
  * 본문 표(깊이 1)가 아니면 단추 대신 안내를 보인다. 목록이 잠긴 동안에는 누를 수 없다.
  */
-function RowTools({ sample, table, row, locked }: { sample: FormField; table: number; row: number; locked: boolean }) {
+function RowTools({ table, row, locked }: { table: number; row: number; locked: boolean }) {
   const canAdd = useEditor((s) => !!s.engine?.addRow);
   const rec = useEditor((s) => s.fill.rows.find((r) => r.table === table && r.row === row));
   const addFailure = useEditor((s) => s.fill.rowFailures[rowKey(table, row)]);
   const addRow = useEditor((s) => s.addRow);
   const undoRow = useEditor((s) => s.undoRow);
-  const nested = sample.cell?.depth !== 1;
   if (!canAdd) return null;
   return (
     <div className="fm-rowtools">
@@ -305,15 +304,9 @@ function RowTools({ sample, table, row, locked }: { sample: FormField; table: nu
           )}
         </div>
       )}
-      {nested ? (
-        <p className="quota" data-testid="form-row-note">
-          표 안의 표에는 행을 넣을 수 없어요. 문서에서 직접 넣어 주세요.
-        </p>
-      ) : (
-        <button type="button" className="btn ghost sm" disabled={locked} onClick={() => void addRow(table, row)} data-testid="form-row-add">
-          아래에 행 추가
-        </button>
-      )}
+      <button type="button" className="btn ghost sm" disabled={locked} onClick={() => void addRow(table, row)} data-testid="form-row-add">
+        아래에 행 추가
+      </button>
       {addFailure && (
         <p className="fm-fail" role="alert" data-testid="form-row-add-error">
           {addFailure}

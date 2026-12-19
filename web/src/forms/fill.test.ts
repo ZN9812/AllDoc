@@ -89,6 +89,49 @@ describe('행을 넣거나 지운 뒤 분석 결과 고치기', () => {
     expect(out.fields.find((f) => f.id === 'f5')).toMatchObject({ cell: { table: 2, row: 3 }, row: { table: 2, row: 3 } });
   });
 
+  describe('새 분석이 내지 않은 새 칸은 기준 행의 채울 곳을 본뜬다', () => {
+    const col = (id: string, paragraph: number, table: number, row: number, c: number, label: string): FormField => cellField(id, paragraph, table, row, { label, cell: { table, row, col: c, depth: 1 } });
+    // 표 1 의 2행(문단 3·4·5, 열 1·2·3 가운데 3열은 채울 곳이 아님)이 기준 행. 그 아래에 세 칸짜리 새 행(문단 5·6·7)을 넣는다.
+    const start = (): FormAnalysis => ({ fields: [col('f1', 3, 1, 2, 1, '이름'), col('f2', 4, 1, 2, 2, '역할'), col('f9', 20, 2, 2, 1, '다른 표')], guides: [], rules: [] });
+    const cells = (...cols: number[]): NonNullable<RowAddedInfo['cells']> => cols.map((c, k) => ({ paragraph: 5 + k, cell: { table: 1, row: 3, col: c, depth: 1 } }));
+    const info = (extra: Partial<RowAddedInfo>): RowAddedInfo => ({ table: 1, row: 3, shifts: [{ from: 5, delta: 3 }], ...extra });
+
+    it('새 분석이 일부만 냈으면 나머지를 기준 행의 같은 열에서 본뜬다', () => {
+      const out = rebaseAfterRowAdd(start(), info({ fields: [newCell('t1', 5, 1, { label: '이름' })], cells: cells(1, 2, 3) }));
+      const row3 = out.fields.filter((f) => f.row?.row === 3);
+      expect(row3.map((f) => f.paragraphs[0])).toEqual([5, 6]);
+      expect(row3[1]).toMatchObject({ kind: 'empty', label: '역할', current: '', paragraphs: [6], cell: { table: 1, row: 3, col: 2, depth: 1 }, row: { table: 1, row: 3 }, section: '1. 참여 인력' });
+    });
+
+    it('기준 행에서도 채울 곳이 아니던 열(틀이 없는 열)은 만들지 않는다', () => {
+      const out = rebaseAfterRowAdd(start(), info({ fields: [], cells: cells(1, 2, 3) }));
+      expect(out.fields.filter((f) => f.row?.row === 3).map((f) => f.cell?.col)).toEqual([1, 2]);
+    });
+
+    it('새 분석이 모두 냈으면 중복으로 만들지 않는다', () => {
+      const out = rebaseAfterRowAdd(start(), info({ fields: [newCell('t1', 5, 1, { label: '이름' }), newCell('t2', 6, 2, { label: '역할' })], cells: cells(1, 2, 3) }));
+      expect(out.fields.filter((f) => f.row?.row === 3)).toHaveLength(2);
+    });
+
+    it('만든 채울 곳의 id 는 겹치지 않고 문서 순서에 들어간다', () => {
+      const out = rebaseAfterRowAdd(start(), info({ fields: [newCell('t2', 6, 2, { label: '역할' })], cells: cells(1, 2) }));
+      expect(new Set(out.fields.map((f) => f.id)).size).toBe(out.fields.length);
+      expect(out.fields.map((f) => f.paragraphs[0])).toEqual([3, 4, 5, 6, 23]);
+      expect(out.fields.map((f) => f.id).slice(0, 2)).toEqual(['f1', 'f2']);
+    });
+
+    it('새 분석이 낸 칸도 이름은 기준 행의 같은 열을 따르고, 틀이 없는 열은 새 분석의 이름을 쓴다', () => {
+      // 위 행들을 채운 뒤에는 새 분석이 채운 값("홍길동")을 칸 이름으로 읽는다
+      const out = rebaseAfterRowAdd(start(), info({ fields: [newCell('t1', 5, 1, { label: '홍길동' }), newCell('t3', 7, 3, { label: '비고' })], cells: cells(1, 2, 3) }));
+      expect(out.fields.filter((f) => f.row?.row === 3).map((f) => f.label)).toEqual(['이름', '역할', '비고']);
+    });
+
+    it('다른 표의 칸이나 새 행이 아닌 칸은 본뜨지 않는다', () => {
+      const wrong = [{ paragraph: 5, cell: { table: 2, row: 3, col: 1, depth: 1 } }, { paragraph: 6, cell: { table: 1, row: 4, col: 2, depth: 1 } }];
+      expect(rebaseAfterRowAdd(start(), info({ cells: wrong })).fields).toHaveLength(3);
+    });
+  });
+
   it('지운 뒤: 그 행의 채울 곳을 빼고 아래 행을 당기며 문단 번호를 옮긴다', () => {
     const out = rebaseAfterRowRemove(base(), 1, 2, [{ from: 5, delta: -2 }]);
     expect(out.fields.map((f) => f.id)).toEqual(['f3', 'f4', 'f5']);

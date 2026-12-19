@@ -135,13 +135,18 @@ export interface HwpDocLike {
   restoreSnapshot(id: number): string;
   discardSnapshot(id: number): void;
 
-  // 표의 행 추가(rows.ts)가 쓰는 것: 본문에 놓인 표만 (구역, 문단, 컨트롤 번호)로 가리킨다(행·칸을 고치는 경로 함수는 없다).
-  // 칸 속성 고치기, 칸 테두리 번호를 그대로 입히기(새 테두리 항목을 만들지 않고 이웃 칸을 건드리지 않는다), 칸 문단 스타일 입히기
-  insertTableRow(section: number, parentPara: number, control: number, row: number, below: boolean): string;
-  deleteTableRow(section: number, parentPara: number, control: number, row: number): string;
-  mergeTableCells(section: number, parentPara: number, control: number, startRow: number, startCol: number, endRow: number, endCol: number): string;
-  setCellProperties(section: number, parentPara: number, control: number, cell: number, json: string): string;
-  applyCellBorderFillIds(section: number, parentPara: number, control: number, json: string): string;
+  // 표의 행 추가(rows.ts)가 쓰는 것: 본문 표와 표 안의 표를 경로로 가리킨다(코어 0.9.2 의 경로판).
+  // 표를 가리키는 함수는 마지막 단계에 controlIndex 만 있으면 되고, 칸 속성 읽기는 칸 번호를 따로 받지만 마지막 단계에도 cellIndex·cellParaIndex 가 있어야 한다.
+  // 칸 속성 고치기, 칸 테두리 번호를 그대로 입히기(새 테두리 항목을 만들지 않고 이웃 칸을 건드리지 않는다), 칸 문단 모양 번호 입히기.
+  // 칸 문단 스타일 입히기는 경로판이 없어서 본문 표에만 쓴다.
+  insertTableRowByPath(section: number, parentPara: number, tablePathJson: string, row: number, below: boolean): string;
+  deleteTableRowByPath(section: number, parentPara: number, tablePathJson: string, row: number): string;
+  mergeTableCellsByPath(section: number, parentPara: number, tablePathJson: string, startRow: number, startCol: number, endRow: number, endCol: number): string;
+  getCellPropertiesByPath(section: number, parentPara: number, cellPathJson: string, cell: number): string;
+  setCellPropertiesByPath(section: number, parentPara: number, tablePathJson: string, cell: number, json: string): string;
+  applyCellBorderFillIdsByPath(section: number, parentPara: number, tablePathJson: string, json: string): string;
+  getCellParaPropertiesAtByPath(section: number, parentPara: number, pathJson: string): string;
+  setCellParaShapeIdByPath(section: number, parentPara: number, pathJson: string, paraShapeId: number): string;
   applyCellStyle(section: number, parentPara: number, control: number, cell: number, cellPara: number, styleId: number): string;
 }
 
@@ -1611,7 +1616,7 @@ export class HwpModel {
     return undoField(this.fillHost(), undo);
   }
 
-  /** 본문에 놓인 표의 한 행 아래에 같은 모양의 빈 행을 넣는다(규칙은 rows.ts 맨 위). */
+  /** 본문에 놓인 표나 표 안의 표의 한 행 아래에 같은 모양의 빈 행을 넣는다(규칙은 rows.ts 맨 위). */
   addRow(at: RowAdd): RowAddResult {
     return addTableRow(this.fillHost(), at);
   }

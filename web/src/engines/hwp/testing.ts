@@ -111,6 +111,113 @@ export function openTableSample(spec: TableSampleSpec, format: HwpFormat = 'hwp'
   return { doc, model: new HwpModel(doc, format), host: outer.paraIdx };
 }
 
+/** 표 안의 표 하나를 코어의 경로 함수로 가리키는 값: 가장 바깥 표가 놓인 본문 문단, 그 표에 이르는 앞 단계들, 표의 컨트롤 번호 */
+export interface InnerTableAt {
+  host: number;
+  outer: Array<{ controlIndex: number; cellIndex: number; cellParaIndex: number }>;
+  control: number;
+}
+
+export interface NestedTableSampleSpec {
+  /** 표 앞 본문 줄들 */
+  before?: string[];
+  /** 바깥 표(본문에 놓인 표)의 칸 글 */
+  cells: string[][];
+  /** 안쪽 표를 놓을 바깥 표 칸 [행, 열](0부터). 그 칸 첫 문단의 글 뒤에 놓는다. */
+  at: [number, number];
+  /** 바깥 칸에서 안쪽 표 앞에 둘 문단들(있으면 안쪽 표는 그 뒤의 새 문단에 놓인다) */
+  leading?: string[];
+  /** 깊이 3: 바깥 칸에 이 표를 놓고, 그 칸 at 에 inner 를 놓는다 */
+  middle?: { cells: string[][]; at: [number, number] };
+  /** 행을 넣을 안쪽 표의 칸 글 */
+  inner: string[][];
+  /** 표 뒤 본문 줄들 */
+  after?: string[];
+}
+
+/**
+ * 본문 표의 칸 안에 표(깊이 2, middle 이 있으면 깊이 3)를 코어의 createTableInCellByPath 로 만든 문서를 파일로 내보낸 뒤 다시 연다.
+ * tweak 은 내보내기 전에 안쪽 표를 꾸미는 데 쓴다. inner 는 안쪽 표의 자리다(내보냈다 다시 열어도 같다).
+ */
+export function openNestedTableSample(
+  spec: NestedTableSampleSpec,
+  format: HwpFormat = 'hwp',
+  tweak?: (doc: HwpDocument, inner: InnerTableAt) => void,
+): { doc: HwpDocument; model: HwpModel; inner: InnerTableAt } {
+  const Doc = loadNodeCore();
+  const built = Doc.createEmpty();
+  built.createBlankDocument();
+  let p = 0;
+  for (const line of spec.before ?? []) {
+    if (line) built.insertText(0, p, 0, line);
+    built.splitParagraph(0, p, built.getParagraphLength(0, p));
+    p++;
+  }
+  const outer = putTable(built, p, spec.cells);
+  const after = spec.after ?? [];
+  let q = outer.paraIdx + 1;
+  after.forEach((line, i) => {
+    if (line) built.insertText(0, q, 0, line);
+    if (i < after.length - 1) {
+      built.splitParagraph(0, q, built.getParagraphLength(0, q));
+      q++;
+    }
+  });
+
+  const host = outer.paraIdx;
+  type Step = InnerTableAt['outer'][number];
+  /** cell(첫 문단 경로)의 첫 문단 글 뒤에 표를 만들고 칸 글을 채운다. 새 표의 첫 칸 경로를 돌려준다. */
+  const place = (cell: Step[], cells: string[][], leading: string[] = []): Step[] => {
+    const at = cell.slice(0, -1);
+    const end = cell[cell.length - 1] as Step;
+    let para = 0;
+    for (const line of leading) {
+      const path = JSON.stringify([...at, { ...end, cellParaIndex: para }]);
+      built.splitParagraphInCellByPath(0, host, path, built.getCellParagraphLengthByPath(0, host, path));
+      para++;
+      const next = JSON.stringify([...at, { ...end, cellParaIndex: para }]);
+      if (line) built.insertTextInCellByPath(0, host, next, 0, line);
+    }
+    // leading 이 있으면 마지막 줄 뒤에 빈 문단을 하나 더 만들어 그곳에 표를 놓는다.
+    if (leading.length > 0) {
+      const path = JSON.stringify([...at, { ...end, cellParaIndex: para }]);
+      built.splitParagraphInCellByPath(0, host, path, built.getCellParagraphLengthByPath(0, host, path));
+      para++;
+    }
+    const target = JSON.stringify([...at, { ...end, cellParaIndex: para }]);
+    const cols = Math.max(...cells.map((r) => r.length));
+    const made = JSON.parse(
+      built.createTableInCellByPath(0, host, target, built.getCellParagraphLengthByPath(0, host, target), JSON.stringify({ rowCount: cells.length, colCount: cols, treatAsChar: true })),
+    ) as { ok: boolean; cellPath: Step[] };
+    if (!made.ok) throw new Error('시험 문서에 표 안의 표를 만들지 못했어요.');
+    const base = made.cellPath.slice(0, -1);
+    const tableStep = made.cellPath[made.cellPath.length - 1] as Step;
+    cells.forEach((row, r) =>
+      row.forEach((text, c) => {
+        if (text) built.insertTextInCellByPath(0, host, JSON.stringify([...base, { controlIndex: tableStep.controlIndex, cellIndex: r * cols + c, cellParaIndex: 0 }]), 0, text);
+      }),
+    );
+    return made.cellPath;
+  };
+  const outerCols = Math.max(...spec.cells.map((r) => r.length));
+  const outerCell: Step[] = [{ controlIndex: outer.controlIdx, cellIndex: spec.at[0] * outerCols + spec.at[1], cellParaIndex: 0 }];
+  let firstCell: Step[];
+  if (spec.middle) {
+    const mid = place(outerCell, spec.middle.cells, spec.leading);
+    const midCols = Math.max(...spec.middle.cells.map((r) => r.length));
+    const midStep = mid[mid.length - 1] as Step;
+    firstCell = place([...mid.slice(0, -1), { controlIndex: midStep.controlIndex, cellIndex: spec.middle.at[0] * midCols + spec.middle.at[1], cellParaIndex: 0 }], spec.inner);
+  } else {
+    firstCell = place(outerCell, spec.inner, spec.leading);
+  }
+  const inner: InnerTableAt = { host, outer: firstCell.slice(0, -1), control: (firstCell[firstCell.length - 1] as Step).controlIndex };
+
+  tweak?.(built, inner);
+  const bytes = format === 'hwpx' ? built.exportHwpx() : built.exportHwp();
+  const doc = new Doc(new Uint8Array(bytes));
+  return { doc, model: new HwpModel(doc, format), inner };
+}
+
 /** 시험용 문서에 만들 머리말·꼬리말 하나 */
 export interface HeaderFooterSpec {
   /** 적용 쪽: 0 양쪽(기본), 1 짝수 쪽, 2 홀수 쪽 */

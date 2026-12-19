@@ -559,7 +559,7 @@ export const useEditor = create<EditorState>((set, get) => {
         const at = result.row;
         const added = result;
         set((s) => {
-          const next = s.form.analysis ? rebaseAfterRowAdd(s.form.analysis, { table, row: at, shifts, fields: added.fields }) : null;
+          const next = s.form.analysis ? rebaseAfterRowAdd(s.form.analysis, { table, row: at, shifts, fields: added.fields, cells: added.cells }) : null;
           const records = s.fill.records.map((r) => ({ ...r, key: moveKeyRow(r.key, table, at, 1), undo: rebaseUndo(r.undo, shifts) }));
           const rows = s.fill.rows.map((r) => ({ ...r, row: r.table === table && r.row >= at ? r.row + 1 : r.row, undo: rebaseUndo(r.undo, shifts) }));
           rows.push({ id: `w${++rowSeq}`, table, row: at, undo: added.undo, status: 'done', message: null });

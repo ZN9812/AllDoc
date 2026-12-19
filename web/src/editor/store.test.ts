@@ -838,6 +838,27 @@ describe('양식 채우기(W2)', () => {
       expect(useToasts.getState().items.at(-1)?.kind).not.toBe('error');
     });
 
+    it('기준 행에 글을 넣은 뒤 행을 넣어도(새 분석이 새 칸을 내지 않아도) 새 행의 칸이 목록에 나온다', async () => {
+      const fe = await start(rowDoc(), [1, 2, 3].map((n) => f(`f${n}`, n - 1, { row: { table: 1, row: n }, cell: { table: 1, row: n, col: 2, depth: 1 }, label: `칸${n}`, section: '1. 인력' })));
+      fe.handle.addRow = async (at) => {
+        useEditor.getState().markDocChanged();
+        const newRow = at.row + 1;
+        const idx = newRow - 1;
+        fe.doc.splice(idx, 0, '');
+        // 새 분석이 새 칸을 채울 곳으로 내지 않은 경우: fields 는 없고 칸 목록만 있다
+        return { ok: true, table: at.table, row: newRow, paragraphs: [idx], shifts: [{ from: idx, delta: 1 }], undo: { paragraphs: [idx], data: {} }, cells: [{ paragraph: idx, cell: { table: at.table, row: newRow, col: 2, depth: 1 } }] };
+      };
+      write('f2', '홍길동');
+      await st().fillFields(['f2']);
+      await st().addRow(1, 2);
+      const fresh = st().form.analysis!.fields.find((x) => x.cell?.table === 1 && x.cell.row === 3);
+      expect(fresh).toMatchObject({ kind: 'empty', label: '칸2', paragraphs: [2], row: { table: 1, row: 3 }, section: '1. 인력' });
+      expect(st().form.analysis!.fields.map((x) => x.paragraphs[0])).toEqual([0, 1, 2, 3]);
+      write(fresh!.id, '새 글');
+      await st().fillFields([fresh!.id]);
+      expect(fe.doc[2]).toBe('새 글');
+    });
+
     it('위쪽에 행을 또 넣으면 먼저 넣은 행의 번호가 하나 늘어난다', async () => {
       await startRows();
       await st().addRow(1, 2);

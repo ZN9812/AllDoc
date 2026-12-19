@@ -1,6 +1,6 @@
 // 양식 채우기(docs/WORKFLOW.md W2)에서 편집기 연결부와 화면이 함께 쓰는 약속. AI 를 부르지 않는다.
 // 글을 여러 줄 넣으면 문단이 늘어 뒤쪽 문단 칸 번호가 밀리므로, 바꾼 쪽이 "어디서부터 몇 칸 밀렸는지"(ParagraphShift)를 함께 알려 준다.
-import type { FormAnalysis, FormField } from '@alldoc/shared';
+import type { CellPlace, FormAnalysis, FormField } from '@alldoc/shared';
 import type { ChoiceValues } from './choices';
 
 /** 글을 넣거나 표시할 수 있는 갈래. 그림 자리는 다음 차례다. */
@@ -39,7 +39,7 @@ export type FillOne = { id: string; ok: true; paragraphs: number[]; undo: FillUn
 export type FillResult = { ok: true; results: FillOne[]; shifts: ParagraphShift[] } | FillFailure;
 export type UndoResult = { ok: true; shifts: ParagraphShift[] } | FillFailure;
 
-/** 표의 되풀이 행 아래에 같은 모양의 빈 행을 넣는다(W2 셋째 묶음). 본문에 놓인 표만 된다. */
+/** 표의 되풀이 행 아래에 같은 모양의 빈 행을 넣는다(W2 셋째 묶음). 본문에 놓인 표와 표 안의 표가 되고, 글상자 안의 표는 안 된다. */
 export interface RowAdd {
   /** 표 번호(CellPlace.table) */
   table: number;
@@ -54,8 +54,16 @@ export interface RowAdd {
  * - shifts: 새 문단이 생겨 밀린 문단 번호
  * - undo: undoRow 에 그대로 돌려준다. undo.paragraphs 는 새 행의 문단들이고, 화면이 rebaseUndo 로 옮긴다.
  * - fields: 새 행에서 찾은 채울 곳(편집기 연결부가 양식 분석으로 채운다. 모델은 채우지 않는다). id 는 이 목록 안에서만 쓰는 임시 이름이다.
+ * - cells: 새 행의 칸마다 첫 문단 번호와 칸 위치(편집기 연결부가 rowcells.ts 의 newRowCells 로 채운다). 다른 행을 이미 채운 표는 새 분석이 새 빈 칸을
+ *   채울 곳으로 내지 않아(자료 표로 본다) fields 에 빠지는 칸이 생기는데, rebaseAfterRowAdd 가 이것으로 기준 행의 채울 곳을 본떠 채운다.
  */
-export type RowAddResult = { ok: true; table: number; row: number; paragraphs: number[]; shifts: ParagraphShift[]; undo: FillUndo; fields?: FormField[] } | FillFailure;
+export type RowAddResult = { ok: true; table: number; row: number; paragraphs: number[]; shifts: ParagraphShift[]; undo: FillUndo; fields?: FormField[]; cells?: RowCell[] } | FillFailure;
+
+/** 새 행의 칸 하나: 그 칸의 첫 문단 번호(넣은 뒤의 번호)와 칸 위치 */
+export interface RowCell {
+  paragraph: number;
+  cell: CellPlace;
+}
 
 /** 행을 넣은 결과(RowAddResult 의 성공 쪽)에서 분석 결과를 고치는 데 쓰는 부분 */
 export interface RowAddedInfo {
@@ -64,6 +72,8 @@ export interface RowAddedInfo {
   row: number;
   shifts: readonly ParagraphShift[];
   fields?: readonly FormField[] | undefined;
+  /** 새 행의 칸들. 새 분석이 채울 곳으로 내지 않은 칸은 기준 행의 채울 곳을 본떠 만든다. */
+  cells?: readonly RowCell[] | undefined;
 }
 
 const newFieldId = (taken: ReadonlySet<string>, from: number): { id: string; next: number } => {
@@ -82,6 +92,13 @@ function moveRows(fields: readonly FormField[], table: number, from: number, del
   });
 }
 
+/** 채울 곳을 첫 문단 번호가 맞는 자리(문서 순서)에 끼운다. */
+function insertInOrder(fields: FormField[], made: FormField): void {
+  const at = fields.findIndex((f) => (f.paragraphs[0] ?? 0) > (made.paragraphs[0] ?? 0));
+  if (at < 0) fields.push(made);
+  else fields.splice(at, 0, made);
+}
+
 /**
  * 행을 넣은 뒤 분석 결과를 다시 분석하지 않고 고친다.
  * 문단 번호를 옮기고, 같은 표에서 새 행 번호 이상인 행을 하나씩 밀고, 새 행의 채울 곳을 문서 순서(첫 문단 번호)에 맞게 끼운다.
@@ -93,6 +110,9 @@ export function rebaseAfterRowAdd(a: FormAnalysis, info: RowAddedInfo): FormAnal
   const base = moved.fields.find((f) => f.cell?.table === info.table && f.cell.row === info.row - 1 && f.section !== undefined) ?? moved.fields.find((f) => f.row?.table === info.table && f.row.row === info.row - 1 && f.section !== undefined);
   const fields = moveRows(moved.fields, info.table, info.row, 1);
   const taken = new Set(fields.map((f) => f.id));
+  // 틀: 같은 표·기준 행(바로 위)·같은 열의 채울 곳. 새 행의 채울 곳을 끼우기 전에 찾아 둔다.
+  const frames = fields.filter((f) => f.cell?.table === info.table && f.cell.row === info.row - 1);
+  const frameOf = (col: number): FormField | undefined => frames.find((f) => f.cell?.col === col);
   let counter = 1;
   for (const nf of info.fields ?? []) {
     if (!nf.cell) continue; // 표 칸이 아니면 행 묶음에 들일 수 없다
@@ -100,10 +120,32 @@ export function rebaseAfterRowAdd(a: FormAnalysis, info: RowAddedInfo): FormAnal
     counter = next;
     taken.add(id);
     const section = nf.section ?? base?.section;
-    const made: FormField = { ...nf, id, row: { table: info.table, row: info.row }, ...(section !== undefined ? { section } : {}) };
-    const at = fields.findIndex((f) => (f.paragraphs[0] ?? 0) > (made.paragraphs[0] ?? 0));
-    if (at < 0) fields.push(made);
-    else fields.splice(at, 0, made);
+    // 이름은 기준 행의 같은 열 채울 곳(틀)이 있으면 그것을 따른다. 위 행들을 채운 뒤에는 새 분석이 그 채운 값을 칸 이름으로 읽기 때문이다.
+    const frame = frameOf(nf.cell.col);
+    const made: FormField = { ...nf, id, ...(frame ? { label: frame.label } : {}), row: { table: info.table, row: info.row }, ...(section !== undefined ? { section } : {}) };
+    insertInOrder(fields, made);
+  }
+  // 새 분석이 내지 않은 새 칸: 같은 표·기준 행(바로 위)·같은 열의 채울 곳(틀)을 본떠 빈 칸으로 만든다. 틀이 없는 열은 만들지 않는다.
+  const covered = new Set(fields.filter((f) => f.row?.table === info.table && f.row.row === info.row).flatMap((f) => f.paragraphs));
+  for (const rc of info.cells ?? []) {
+    if (covered.has(rc.paragraph) || rc.cell.table !== info.table || rc.cell.row !== info.row) continue;
+    const frame = frameOf(rc.cell.col);
+    if (!frame) continue;
+    const { id, next } = newFieldId(taken, counter);
+    counter = next;
+    taken.add(id);
+    covered.add(rc.paragraph);
+    insertInOrder(fields, {
+      id,
+      kind: frame.kind === 'image' ? 'image' : 'empty',
+      label: frame.label,
+      current: '',
+      paragraphs: [rc.paragraph],
+      guides: frame.guides,
+      cell: rc.cell,
+      row: { table: info.table, row: info.row },
+      ...(frame.section !== undefined ? { section: frame.section } : {}),
+    });
   }
   return { ...moved, fields };
 }

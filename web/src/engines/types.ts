@@ -62,7 +62,7 @@ export interface EngineHandle {
   fillForm?(fills: FieldFill[]): Promise<FillResult>;
   /** fillForm 으로 넣은 한 곳을 되돌린다. 그 뒤 그 자리를 고쳤으면 문서를 건드리지 않고 stale 로 알린다. */
   undoFill?(undo: FillUndo): Promise<UndoResult>;
-  /** 표의 되풀이 행 아래에 같은 모양의 빈 행을 넣는다. 결과의 fields 에 새 행의 채울 곳을 담아 준다. 본문에 놓인 표만 된다(표 안의 표는 unsupported). */
+  /** 표의 되풀이 행 아래에 같은 모양의 빈 행을 넣는다. 결과의 fields·cells 에 새 행의 채울 곳과 칸을 담아 준다. 본문에 놓인 표와 표 안의 표가 되고, 글상자 안의 표는 unsupported. */
   addRow?(at: RowAdd): Promise<RowAddResult>;
   /** addRow 로 넣은 행을 지운다. 그 행에 글이 들어 있거나 그 사이 표가 바뀌었으면 문서를 건드리지 않고 stale 로 알린다. */
   undoRow?(undo: FillUndo): Promise<UndoResult>;

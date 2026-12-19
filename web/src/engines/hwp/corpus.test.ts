@@ -494,10 +494,10 @@ describe.skipIf(files.length === 0 && !REQUIRED)('실제 한글 문서(예제 �
     expect(Buffer.from(model.exportBytes().bytes).equals(Buffer.from(before))).toBe(true);
   }, 60_000);
 
-  // 행 추가(W2 셋째 묶음): 본문에 놓인 표의 첫 행·마지막 행 아래에 행을 넣고 지운다(문서마다 표 셋까지).
+  // 행 추가(W2 셋째 묶음): 본문에 놓인 표와 표 안의 표의 첫 행·마지막 행 아래에 행을 넣고 지운다(문서마다 본문 표 셋, 표 안의 표 셋까지).
   // 넣으면 그 표의 행이 하나 늘고, 새 칸은 모두 비어 있고, 모델이 기억하는 것이 문서를 새로 읽은 것과 같고, 저장해도 빠지는 것이 없다.
-  // 지우면 처음과 같다. 넣지 못한 표는 문서가 그대로여야 한다. 표 안의 표·글상자 안의 표는 넣지 않고 그대로 둔다.
-  it.each(files)('%s: 본문 표에 행을 넣고 지우면 처음과 같고, 넣지 못하는 표는 건드리지 않는다', (name) => {
+  // 표 안의 표에 넣으면 본문 문단 수는 그대로다. 지우면 처음과 같다. 넣지 못한 표는 문서가 그대로여야 한다. 글상자 안의 표는 넣지 않고 그대로 둔다.
+  it.each(files)('%s: 본문 표와 표 안의 표에 행을 넣고 지우면 처음과 같고, 넣지 못하는 표는 건드리지 않는다', (name) => {
     const { Doc, bytes, kind } = open(name);
     const doc = new Doc(bytes);
     const model = new HwpModel(doc, kind);
@@ -507,8 +507,9 @@ describe.skipIf(files.length === 0 && !REQUIRED)('실제 한글 문서(예제 �
       expect(JSON.stringify(model.shapeDump())).toBe(dump);
       expect(model.formFacts()).toEqual(first);
     };
-    const body = first.tables.filter((t) => t.depth === 1 && !t.inBox).slice(0, 3);
-    for (const t of body) {
+    const bodyCount = first.paragraphs.filter((p) => p.place === 'body').length;
+    const tables = [...first.tables.filter((t) => t.depth === 1 && !t.inBox).slice(0, 3), ...first.tables.filter((t) => t.depth > 1 && !t.inBox).slice(0, 3)];
+    for (const t of tables) {
       for (const row of [...new Set([1, t.rows])]) {
         const added = model.addRow({ table: t.number, row });
         if (!added.ok) {
@@ -519,6 +520,7 @@ describe.skipIf(files.length === 0 && !REQUIRED)('실제 한글 문서(예제 �
         expect(now.tables.find((x) => x.number === t.number)?.rows, `${name} 표 ${t.number} ${row}행`).toBe(t.rows + 1);
         expect(added.paragraphs.map((p) => now.paragraphs[p]?.text)).toEqual(added.paragraphs.map(() => ''));
         expect(now.paragraphs.length).toBe(first.paragraphs.length + added.paragraphs.length);
+        expect(now.paragraphs.filter((p) => p.place === 'body').length).toBe(bodyCount);
         expect(now).toEqual(new HwpModel(doc, kind).formFacts());
         expect(model.exportBytes().lossCount).toBe(0);
         const undone = model.undoRow(added.undo);
@@ -526,9 +528,9 @@ describe.skipIf(files.length === 0 && !REQUIRED)('실제 한글 문서(예제 �
         same();
       }
     }
-    const nested = first.tables.find((t) => t.depth > 1 || t.inBox);
-    if (nested) {
-      const r = model.addRow({ table: nested.number, row: 1 });
+    const boxed = first.tables.find((t) => t.inBox);
+    if (boxed) {
+      const r = model.addRow({ table: boxed.number, row: 1 });
       expect(r.ok ? 'ok' : r.reason).toBe('unsupported');
       same();
     }
