@@ -90,3 +90,13 @@ describe('다시 분석할 때 글 이어 주기', () => {
     expect(r2.drafts.n2).toEqual({ text: '나', removeGuide: false });
   });
 });
+
+describe('AI 제안이 든 글을 이어 주기(W3)', () => {
+  const ai = { text: '홍길동', evidence: [{ materialName: '자료.txt', paragraph: 0, quote: '대표자: 홍길동' }], checks: ['확인'] };
+  it('다시 분석해도 제안(근거)이 글과 함께 같은 칸으로 옮겨진다', () => {
+    const a = f('a', cell(2));
+    const r = carryDrafts([a], { a: { text: '홍길동', removeGuide: false, ai } }, [f('n1', cell(2))]);
+    expect(r.drafts.n1?.ai).toEqual(ai);
+    expect(r.orphans).toEqual([]);
+  });
+});

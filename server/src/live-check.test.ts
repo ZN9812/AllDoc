@@ -1,8 +1,8 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { AI_TASKS, type AiTask } from '@alldoc/shared';
+import type { ProposeTask } from '@alldoc/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { AnthropicLike } from './ai/anthropic';
-import { formatLiveCheck, parseLiveArgs, runLiveCheck, sampleRequest } from './live-check';
+import { formatLiveCheck, LIVE_TASKS, parseLiveArgs, runLiveCheck, sampleRequest } from './live-check';
 import { testConfig } from './test-support/helpers';
 
 // 진짜 호출 확인 도구를 가짜 클라이언트로 시험한다(진짜 API 는 부르지 않는다).
@@ -37,7 +37,8 @@ function fake(opts: { cacheRead?: boolean; rejectBeta?: boolean; refuse?: boolea
 
 describe('진짜 Claude 호출 확인 도구', () => {
   it('작업 4개의 예시 요청은 서버 스키마를 통과하고, tex_fix 는 컴파일 결과를 함께 보낸다', () => {
-    for (const t of AI_TASKS) expect(() => sampleRequest(t)).not.toThrow();
+    expect(LIVE_TASKS).toEqual(['chat', 'format_check', 'tex_chat', 'tex_fix']);
+    for (const t of LIVE_TASKS) expect(() => sampleRequest(t)).not.toThrow();
     expect(sampleRequest('tex_fix').compile?.diagnostics).toHaveLength(1);
     expect(sampleRequest('tex_chat').document.kind).toBe('tex');
   });
@@ -82,9 +83,10 @@ describe('진짜 Claude 호출 확인 도구', () => {
   });
 
   it('명령줄: 기본 2번·모든 작업, --yes 가 없으면 돌지 않음을 알 수 있다', () => {
-    expect(parseLiveArgs([])).toEqual({ yes: false, repeat: 2, tasks: [...AI_TASKS], out: null });
-    expect(parseLiveArgs(['--yes', '--repeat', '3', '--tasks', 'chat,tex_fix', '--out', 'r.json'])).toEqual({ yes: true, repeat: 3, tasks: ['chat', 'tex_fix'] as AiTask[], out: 'r.json' });
+    expect(parseLiveArgs([])).toEqual({ yes: false, repeat: 2, tasks: [...LIVE_TASKS], out: null });
+    expect(parseLiveArgs(['--yes', '--repeat', '3', '--tasks', 'chat,tex_fix', '--out', 'r.json'])).toEqual({ yes: true, repeat: 3, tasks: ['chat', 'tex_fix'] as ProposeTask[], out: 'r.json' });
     expect(() => parseLiveArgs(['--repeat', '9'])).toThrow('--repeat');
     expect(() => parseLiveArgs(['--tasks', 'nope'])).toThrow('모르는 작업');
+    expect(() => parseLiveArgs(['--tasks', 'form_fill'])).toThrow('모르는 작업');
   });
 });

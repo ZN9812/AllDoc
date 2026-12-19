@@ -1,9 +1,12 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormField, FormRule } from '@alldoc/shared';
 import { applyChoices, BRACKET_MARK, DEFAULT_BOX_MARK, readChoices, type Choice } from '../forms/choices';
+import { isAiKind } from '../forms/aifill';
 import { isFillable } from '../forms/fill';
 import { isBulletKeep } from '../forms/text';
 import { toast } from '../state/toast';
+import { AiBlankNote, AiNotes } from './AiNotes';
+import AiFillBox from './AiFillBox';
 import { cellGuidesOf, draftText, valuePart, writtenText } from './formFill';
 import { FORM_KIND_NAME, clip, fieldPlace, fieldTitle, formCounts, groupFields, initialOpenSections, isEmptyAnalysis, kindSummary, limitLabel, pagesNote, sameNote, sectionFieldCount, type FieldSection } from './formView';
 import { rowKey, selectWrittenCount, useEditor, type FillRecord } from './store';
@@ -131,6 +134,8 @@ export default function FormPane() {
         </p>
       )}
 
+      {canFill && analysis.fields.some(isAiKind) && <AiFillBox locked={locked} />}
+
       {canFill && analysis.fields.some(isFillable) && (
         <div className="fm-fillbar" data-testid="form-fillbar">
           <button type="button" className="btn primary sm" disabled={locked || written === 0} onClick={() => void fillAll()} data-testid="form-fill-all">
@@ -215,6 +220,7 @@ function FieldSections({ fields, locked, reveal, canFill }: { fields: FormField[
 
 function SectionBlock({ sec, index, open, onToggle, locked, reveal, canFill }: { sec: FieldSection; index: number; open: boolean; onToggle: () => void; locked: boolean; reveal: (paragraphs: number[]) => void; canFill: boolean }) {
   const listId = `fm-sec-${index}`;
+  const aiCount = useEditor((s) => aiSuggestionCount(s.fill.drafts, sectionFields(sec)));
   return (
     <div className="fm-sec" data-testid="form-section">
       <h4>
@@ -224,6 +230,11 @@ function SectionBlock({ sec, index, open, onToggle, locked, reveal, canFill }: {
           </span>
           <span className="fm-sec-name">{sec.title}</span>
           <small>{sectionFieldCount(sec)}칸</small>
+          {aiCount > 0 && (
+            <em className="fm-kind fm-ai-badge" data-testid="form-section-ai">
+              AI 제안 {aiCount}
+            </em>
+          )}
         </button>
       </h4>
       <div id={listId} hidden={!open}>
@@ -253,7 +264,12 @@ function SectionBlock({ sec, index, open, onToggle, locked, reveal, canFill }: {
 function RowGroup({ title, fields, locked, reveal, canFill }: { title: string; fields: FormField[]; locked: boolean; reveal: (paragraphs: number[]) => void; canFill: boolean }) {
   const at = fields[0]?.row;
   const added = useEditor((s) => (at ? s.fill.rows.some((r) => r.table === at.table && r.row === at.row) : false));
-  const [open, setOpen] = useState(added);
+  const aiCount = useEditor((s) => aiSuggestionCount(s.fill.drafts, fields));
+  const [open, setOpen] = useState(added || aiCount > 0);
+  // AI 제안이 새로 생기면 닫힌 행 묶음을 펼쳐 찾을 수 있게 한다.
+  useEffect(() => {
+    if (aiCount > 0) setOpen(true);
+  }, [aiCount]);
   const sample = fields[0];
   return (
     <details className="fm-row" open={open} onToggle={(e) => setOpen(e.currentTarget.open)} data-testid="form-row-group">
@@ -316,6 +332,10 @@ function RowTools({ table, row, locked }: { table: number; row: number; locked: 
   );
 }
 
+/** 칸들 가운데 쓰는 글에 AI 제안이 든 칸 수 */
+const aiSuggestionCount = (drafts: Record<string, { ai?: unknown }>, fields: readonly FormField[]): number => fields.reduce((n, f) => (drafts[f.id]?.ai ? n + 1 : n), 0);
+const sectionFields = (sec: FieldSection): FormField[] => sec.entries.flatMap((e) => (e.type === 'row' ? e.fields : [e.field]));
+
 const FieldCard = memo(function FieldCard({ field, locked, reveal, canFill }: { field: FormField; locked: boolean; reveal: (paragraphs: number[]) => void; canFill: boolean }) {
   // 카드마다 자기 글·기록만 구독해서, 한 칸에 글을 쓸 때 다른 카드가 다시 그려지지 않는다.
   const record = useEditor((s) => s.fill.records.find((r) => r.fieldId === field.id));
@@ -335,6 +355,7 @@ function FillBox({ field, locked }: { field: FormField; locked: boolean }) {
   const working = useEditor((s) => s.fill.working);
   const setDraft = useEditor((s) => s.setDraft);
   const fillFields = useEditor((s) => s.fillFields);
+  const blank = useEditor((s) => s.aiFill.blanks[field.id]);
   const value = draftText(field, draft);
   const guides = cellGuidesOf(field).length;
   const ready = writtenText(field, draft) !== null;
@@ -372,6 +393,8 @@ function FillBox({ field, locked }: { field: FormField; locked: boolean }) {
           data-testid="form-input"
         />
       )}
+      {draft?.ai && <AiNotes ai={draft.ai} text={draft.text} />}
+      {!draft?.ai && blank && <AiBlankNote note={blank.note} />}
       {guides > 0 && (
         <label className="fm-chk">
           <input type="checkbox" checked={draft?.removeGuide ?? false} onChange={(e) => setDraft(field, { removeGuide: e.target.checked })} data-testid="form-remove-guide" />
@@ -446,6 +469,7 @@ function Filled({ record }: { record: FillRecord }) {
         {record.status === 'undoing' && <span className="quota">되돌리는 중…</span>}
       </div>
       <p className="fm-given">{record.text}</p>
+      {record.draft.ai && <AiNotes ai={record.draft.ai} text={record.text} />}
       {record.message && (
         <p className="fm-fail" role="alert" data-testid="form-undo-error">
           {record.message}

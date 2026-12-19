@@ -3,8 +3,14 @@ import { proposalParagraphs, type Criteria, type FormAnalysis, type FormField, t
 import type { ConsistencyResult } from '../ai/consistency';
 import type { EngineHandle, HighlightState, HighlightTarget, PagesApi, TexScope } from '../engines/types';
 import { inTableRow, rebaseAfterRowAdd, rebaseAfterRowRemove, rebaseAnalysis, rebaseUndo, shiftParagraph, type FieldFill, type FillUndo, type ParagraphShift } from '../forms/fill';
+import { buildFillRequest, mergeAiResponse, pickAiTargets, type AiBlank } from '../forms/aifill';
+import { fileMaterial, materialLimitMessage, pastedMaterial, type Material } from '../forms/materials';
+import { ApiError, postFill } from '../ai/client';
+import { aiAvailability, useAuth } from '../state/auth';
+import { ensureConsent } from '../state/consent';
+import { useSettings } from '../state/settings';
 import { toast } from '../state/toast';
-import { carryDrafts, cellGuidesOf, fieldKey, initialText, isBlankDraft, matchField, newOrphan, writtenText, type FillDraft, type OrphanDraft } from './formFill';
+import { carryDrafts, cellGuidesOf, fieldKey, initialText, isBlankDraft, matchField, newOrphan, normalizeFillText, writtenText, type FillDraft, type OrphanDraft } from './formFill';
 import { fieldPlace, fieldTitle } from './formView';
 
 export type Tab = 'chat' | 'form' | 'format' | 'changes' | 'compile';
@@ -99,6 +105,24 @@ export interface FillState {
 }
 const FILL_IDLE: FillState = { drafts: {}, failures: {}, records: [], rows: [], rowFailures: {}, orphans: [], working: false, left: null };
 
+/** AI 로 채우기(W3) 화면 상태. 못 채운 칸은 화면에서만 알리고 문서는 건드리지 않는다. */
+export interface AiFillState {
+  /** 요청을 보내고 답을 기다리는 중 */
+  busy: boolean;
+  error: string | null;
+  /** 채울 곳 없음 같은 안내(오류는 아니다) */
+  notice: string | null;
+  /** 채울 곳 번호 -> 못 채운 까닭. 다시 분석하면 비운다(칸 번호가 바뀌므로). */
+  blanks: Record<string, AiBlank>;
+  /** 마지막 응답이 데모(mock) AI 의 것인가 */
+  demo: boolean;
+  /** AI 가 한 말 */
+  lastReply: string | null;
+  /** 마지막으로 돌린 결과: 제안한 곳, 못 채운 곳, 아직 묻지 않은 곳 */
+  lastRun: { suggested: number; blank: number; remaining: number } | null;
+}
+const AI_FILL_IDLE: AiFillState = { busy: false, error: null, notice: null, blanks: {}, demo: false, lastReply: null, lastRun: null };
+
 /** 행을 넣거나 지워 표 칸 열쇠(fieldKey 의 "c|깊이|표|행|열")의 행 번호가 바뀐 만큼 옮긴다 */
 function moveKeyRow(key: string | null, table: number, from: number, delta: number): string | null {
   if (key === null || !key.startsWith('c|')) return key;
@@ -141,6 +165,9 @@ interface EditorState {
   texScope: TexScope;
   form: FormState;
   fill: FillState;
+  /** AI 로 채울 때 근거로 쓸 자료. 브라우저 메모리에만 두고 문서를 떠나면 지운다. */
+  materials: Material[];
+  aiFill: AiFillState;
   /** 문서가 바뀐 횟수(직접 편집·제안 적용·되돌리기). 양식 분석이 늦게 끝났을 때 그 사이 바뀌었는지 보는 데 쓴다. */
   docRev: number;
 
@@ -174,6 +201,13 @@ interface EditorState {
   /** 넣은 행을 지운다. 그 행에 넣은 글이 있으면 먼저 되돌리라고 알린다. */
   undoRow: (recordId: string) => Promise<void>;
   removeOrphan: (id: string) => void;
+  /** 붙여넣은 글을 자료로 더한다. 거절하면 false 이고 까닭을 알린다. */
+  addPastedMaterial: (text: string) => boolean;
+  /** 파일을 읽어 자료로 더한다(편집기 없이). 거절하면 false 이고 까닭을 알린다. */
+  addMaterialFile: (file: File) => Promise<boolean>;
+  removeMaterial: (id: string) => void;
+  /** 자료로 빈 칸을 AI 에 채우게 한다. 제안은 쓰는 글에만 싣고 문서는 바꾸지 않는다. */
+  runAiFill: () => Promise<void>;
   /** 이 문서를 떠나기 전에 넣지 않은 글을 담아 둔다 */
   keepFill: (docId: string) => void;
   /** 문서를 다시 열었을 때 담아 둔 글을 꺼낸다(편집기가 준비된 뒤에 부른다) */
@@ -306,6 +340,8 @@ const initial = {
   texScope: 'file' as TexScope,
   form: FORM_IDLE,
   fill: FILL_IDLE,
+  materials: [] as Material[],
+  aiFill: AI_FILL_IDLE,
   docRev: 0,
 };
 
@@ -315,6 +351,9 @@ let formSeq = 0;
 let ownChange = 0;
 let recSeq = 0;
 let rowSeq = 0;
+// 자료 번호와 붙여넣은 글 번호. 지워도 다시 쓰지 않는다.
+let materialSeq = 0;
+let pasteSeq = 0;
 
 /**
  * 다시 분석한 뒤에도 넣은 행의 기록이 그 행을 가리키는가. 문서를 편집기에서 직접 고치면(행을 더하거나 지우면) 기록의 행 번호·문단 번호가 어긋날 수 있다.
@@ -352,13 +391,17 @@ export const useEditor = create<EditorState>((set, get) => {
 
     reset: () => {
       formSeq++;
+      materialSeq = 0;
+      pasteSeq = 0;
       set({ ...initial });
     },
     setEngine: (engine) => {
       if (get().engine !== engine) {
         // 다른 문서(편집기)로 옮겨 가면 이전 분석 결과와 도는 중인 분석을 버린다.
         formSeq++;
-        set({ engine, form: FORM_IDLE, fill: FILL_IDLE, docRev: 0 });
+        materialSeq = 0;
+        pasteSeq = 0;
+        set({ engine, form: FORM_IDLE, fill: FILL_IDLE, materials: [], aiFill: AI_FILL_IDLE, docRev: 0 });
       } else set({ engine });
       sync();
     },
@@ -376,7 +419,7 @@ export const useEditor = create<EditorState>((set, get) => {
 
     runFormAnalysis: async () => {
       const engine = get().engine;
-      if (!engine?.analyzeForm || get().form.status === 'running' || get().fill.working) return;
+      if (!engine?.analyzeForm || get().form.status === 'running' || get().fill.working || get().aiFill.busy) return;
       const token = ++formSeq;
       const startRev = get().docRev;
       set((s) => ({ form: { ...s.form, status: 'running', error: null } }));
@@ -384,7 +427,7 @@ export const useEditor = create<EditorState>((set, get) => {
         const analysis = await engine.analyzeForm();
         // 그 사이 다른 문서로 옮겼거나 화면을 떠났으면 버린다.
         if (token !== formSeq || get().engine !== engine) return;
-        set((s) => ({ form: { status: 'done', analysis, stale: s.docRev !== startRev, error: null }, fill: reanalyzed(s.fill, s.form.analysis, analysis) }));
+        set((s) => ({ form: { status: 'done', analysis, stale: s.docRev !== startRev, error: null }, fill: reanalyzed(s.fill, s.form.analysis, analysis), aiFill: { ...s.aiFill, blanks: {} } }));
       } catch (e) {
         if (token !== formSeq || get().engine !== engine) return;
         const message = e instanceof Error && e.message ? e.message : '양식을 분석하지 못했어요.';
@@ -402,13 +445,101 @@ export const useEditor = create<EditorState>((set, get) => {
     setDraft: (field, change) =>
       set((s) => {
         const prev = s.fill.drafts[field.id];
-        const next: FillDraft = { text: prev?.text ?? initialText(field), removeGuide: prev?.removeGuide ?? false, ...(prev?.choices ? { choices: prev.choices } : {}), ...change };
+        const next: FillDraft = { text: prev?.text ?? initialText(field), removeGuide: prev?.removeGuide ?? false, ...(prev?.choices ? { choices: prev.choices } : {}), ...(prev?.ai ? { ai: prev.ai } : {}), ...change };
+        // 글을 다 지우면 AI 제안의 표시도 지운다(고친 글이 남아 있는 동안은 근거를 남긴다).
+        if (change.text !== undefined && normalizeFillText(change.text).trim() === '') delete next.ai;
         const drafts = { ...s.fill.drafts };
         if (isBlankDraft(field, next)) delete drafts[field.id];
         else drafts[field.id] = next;
         const failures = field.id in s.fill.failures ? Object.fromEntries(Object.entries(s.fill.failures).filter(([k]) => k !== field.id)) : s.fill.failures;
-        return { fill: { ...s.fill, drafts, failures } };
+        // 못 채운 칸에 글을 쓰면 못 채움 알림을 지운다.
+        const wrote = change.text !== undefined && writtenText(field, drafts[field.id]) !== null;
+        const aiFill = wrote && field.id in s.aiFill.blanks ? { ...s.aiFill, blanks: Object.fromEntries(Object.entries(s.aiFill.blanks).filter(([k]) => k !== field.id)) } : s.aiFill;
+        return { fill: { ...s.fill, drafts, failures }, aiFill };
       }),
+
+    addPastedMaterial: (text) => {
+      const limit = materialLimitMessage(get().materials.length);
+      if (limit) {
+        toast(limit, 'error');
+        return false;
+      }
+      const made = pastedMaterial(`m${materialSeq + 1}`, `붙여넣은 글 ${pasteSeq + 1}`, text);
+      if (!made.ok) {
+        toast(made.message, 'error');
+        return false;
+      }
+      materialSeq++;
+      pasteSeq++;
+      set((s) => ({ materials: [...s.materials, made.material] }));
+      return true;
+    },
+
+    addMaterialFile: async (file) => {
+      const limit = materialLimitMessage(get().materials.length);
+      if (limit) {
+        toast(limit, 'error');
+        return false;
+      }
+      const engine = get().engine;
+      const made = await fileMaterial('m0', file); // 번호는 다 읽은 뒤에 붙인다(여러 파일을 동시에 읽어도 겹치지 않게)
+      if (!made.ok) {
+        toast(made.message, 'error');
+        return false;
+      }
+      // 읽는 동안 다른 문서로 옮겼거나 그 사이 자료가 가득 찼으면 더하지 않는다.
+      if (get().engine !== engine) return false;
+      const late = materialLimitMessage(get().materials.length);
+      if (late) {
+        toast(late, 'error');
+        return false;
+      }
+      set((s) => ({ materials: [...s.materials, { ...made.material, id: `m${++materialSeq}` }] }));
+      return true;
+    },
+
+    removeMaterial: (id) => set((s) => ({ materials: s.materials.filter((m) => m.id !== id) })),
+
+    runAiFill: async () => {
+      const st = get();
+      const engine = st.engine;
+      const analysis = st.form.analysis;
+      if (!engine || !analysis || st.aiFill.busy || st.form.stale || st.form.status === 'running' || st.fill.working) return;
+      const note = (change: Partial<AiFillState>) => set((s) => ({ aiFill: { ...s.aiFill, ...change } }));
+      const avail = aiAvailability(useAuth.getState().me, useSettings.getState().aiEnabled);
+      if (!avail.ok) return note({ error: avail.message, notice: null });
+      if (st.materials.length === 0) return note({ error: '먼저 자료를 붙여넣거나 파일로 올려 주세요.', notice: null });
+      const filled = new Set(st.fill.records.flatMap((r) => (r.fieldId ? [r.fieldId] : [])));
+      const targets = pickAiTargets(analysis, st.fill.drafts, filled, st.aiFill.blanks);
+      if (targets.batch.length === 0) return note({ error: null, notice: 'AI 가 채울 빈 칸이 없어요. 이미 쓴 글이 있거나 넣은 칸은 건드리지 않아요.' });
+      note({ busy: true, error: null, notice: null });
+      const materials = st.materials;
+      try {
+        if (!(await ensureConsent())) return note({ busy: false });
+        const res = await postFill(buildFillRequest(analysis, targets.batch, materials));
+        useAuth.getState().setQuota(res.quota);
+        // 그 사이 다른 문서로 옮겼으면 버린다(칸 번호가 다른 문서의 것이다).
+        if (get().engine !== engine) return;
+        const now = get();
+        const merged = mergeAiResponse({
+          res,
+          asked: new Set(targets.batch.map((f) => f.id)),
+          materials,
+          fields: now.form.analysis?.fields ?? [],
+          drafts: now.fill.drafts,
+          filledIds: new Set(now.fill.records.flatMap((r) => (r.fieldId ? [r.fieldId] : []))),
+          blanks: now.aiFill.blanks,
+        });
+        set((s) => ({
+          fill: { ...s.fill, drafts: merged.drafts },
+          aiFill: { busy: false, error: null, notice: null, blanks: merged.blanks, demo: res.demo, lastReply: res.reply.trim() === '' ? null : res.reply, lastRun: { suggested: merged.suggested, blank: merged.blank, remaining: targets.remaining } },
+        }));
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 401 || e.status === 429)) void useAuth.getState().refresh();
+        if (get().engine !== engine) return;
+        note({ busy: false, error: e instanceof Error && e.message ? e.message : '알 수 없는 문제가 생겼어요. 잠시 뒤에 다시 시도해 주세요.' });
+      }
+    },
 
     removeOrphan: (id) => set((s) => ({ fill: { ...s.fill, orphans: s.fill.orphans.filter((o) => o.id !== id) } })),
 

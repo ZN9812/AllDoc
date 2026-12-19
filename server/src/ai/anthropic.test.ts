@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import type { AiRequest } from '@alldoc/shared';
+import { AiFillRequestSchema, type AiRequest } from '@alldoc/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { testConfig } from '../test-support/helpers';
 import { AnthropicProvider, FALLBACK_BETA, mapAnthropicError, usageOf, type AnthropicLike } from './anthropic';
@@ -120,6 +120,64 @@ describe('Claude 연결부', () => {
     const ac = new AbortController();
     await new AnthropicProvider(settings(), client).propose({ request, signal: ac.signal });
     expect(beta.mock.calls[0]?.[1]).toEqual({ signal: ac.signal });
+  });
+});
+
+describe('Claude 연결부: 양식 채우기(form_fill)', () => {
+  const fillRequest = AiFillRequestSchema.parse({
+    fields: [{ id: 'f1', kind: 'empty', label: '기업명', current: '', guides: [] }],
+    materials: [{ id: 'm1', name: '회사 소개.txt', paragraphs: ['기업명: 주식회사 한빛'] }],
+  });
+  const fillOutput = { reply: '1곳을 채웠어요', answers: [{ field: 'f1', text: '주식회사 한빛', evidence: [{ material: 'm1', paragraph: 0, quote: '주식회사 한빛' }], note: null }] };
+  const fillOk = { stop_reason: 'end_turn', parsed_output: fillOutput, model: 'claude-opus-5-5', usage: { input_tokens: 500, output_tokens: 80 } };
+  const fillSettings = (file?: object) => {
+    const c = testConfig({ AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k', ...(file ? { AI_CONFIG_PATH: '/x/ai.json' } : {}) }, file ? { 'ai.json': JSON.stringify(file) } : {});
+    return c.ai.form_fill;
+  };
+
+  it('양식 채우기 프롬프트·구조화 출력(answers)으로 보내고, 답과 사용량을 돌려준다', async () => {
+    const { client, beta } = fakeClient({ beta: vi.fn().mockResolvedValue(fillOk) });
+    const r = await new AnthropicProvider(fillSettings(), client).fill({ request: fillRequest });
+    expect(r.reply).toBe('1곳을 채웠어요');
+    expect(r.answers).toEqual(fillOutput.answers);
+    expect(r.usage?.parts[0]).toMatchObject({ inputTokens: 500, outputTokens: 80 });
+    const params = beta.mock.calls[0]?.[0];
+    expect(params).toMatchObject({ model: 'claude-opus-5-5', betas: [FALLBACK_BETA], fallbacks: 'default', output_config: { effort: 'medium' } });
+    expect(params.system).toEqual([{ type: 'text', text: expect.stringContaining('양식을 사용자가 준 자료로 채워'), cache_control: { type: 'ephemeral' } }]);
+    expect(JSON.stringify(params.output_config.format)).toContain('answers');
+    expect(JSON.stringify(params.output_config.format)).toContain('evidence');
+    expect(params.messages.at(-1).content).toContain('[m1 #0] "기업명: 주식회사 한빛"');
+  });
+
+  it('설정 파일의 form_fill 작업 설정(모델·프롬프트 덧붙임·자료 캐시)이 실린다', async () => {
+    const { client, beta } = fakeClient({ beta: vi.fn().mockResolvedValue(fillOk) });
+    const s = fillSettings({ tasks: { form_fill: { model: 'claude-sonnet-5-5', maxTokens: 8000, systemPromptAppend: '내 규칙', promptCache: 'document' } } });
+    await new AnthropicProvider(s, client).fill({ request: fillRequest });
+    const params = beta.mock.calls[0]?.[0];
+    expect(params).toMatchObject({ model: 'claude-sonnet-5-5', max_tokens: 8000 });
+    expect(params.system[0].text).toContain('내 규칙');
+    expect(params.messages[0].content[0]).toMatchObject({ text: expect.stringContaining('<materials>'), cache_control: { type: 'ephemeral' } });
+  });
+
+  it('거절·끊김·형식 오류·연결 오류를 제안과 같게 구분한다', async () => {
+    const refuse = fakeClient({ beta: vi.fn().mockResolvedValue({ stop_reason: 'refusal', parsed_output: null, usage: { input_tokens: 9 } }) });
+    const refused = await new AnthropicProvider(fillSettings(), refuse.client).fill({ request: fillRequest }).catch((e) => e);
+    expect(refused).toBeInstanceOf(ProviderRefusedError);
+    expect(refused.usage?.parts[0]?.inputTokens).toBe(9);
+    const cut = fakeClient({ beta: vi.fn().mockResolvedValue({ stop_reason: 'max_tokens', parsed_output: null }) });
+    await expect(new AnthropicProvider(fillSettings(), cut.client).fill({ request: fillRequest })).rejects.toThrow('끊겼어요');
+    const bad = fakeClient({ beta: vi.fn().mockResolvedValue({ stop_reason: 'end_turn', parsed_output: null }) });
+    await expect(new AnthropicProvider(fillSettings(), bad.client).fill({ request: fillRequest })).rejects.toThrow('이해하지 못했어요');
+    const down = fakeClient({ beta: vi.fn().mockRejectedValue(apiError(429)) });
+    await expect(new AnthropicProvider(fillSettings(), down.client).fill({ request: fillRequest })).rejects.toThrow('혼잡해요');
+  });
+
+  it('중단 신호를 넘기고, fallbacks 를 끄면 일반 호출을 쓴다', async () => {
+    const { client, stable, beta } = fakeClient({ stable: vi.fn().mockResolvedValue(fillOk) });
+    const ac = new AbortController();
+    await new AnthropicProvider(fillSettings({ default: { fallbacks: 'off' } }), client).fill({ request: fillRequest, signal: ac.signal });
+    expect(beta).not.toHaveBeenCalled();
+    expect(stable.mock.calls[0]?.[1]).toEqual({ signal: ac.signal });
   });
 });
 

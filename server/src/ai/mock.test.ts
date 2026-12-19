@@ -1,7 +1,8 @@
-import type { AiRequest } from '@alldoc/shared';
+import { AiFillRequestSchema, type AiFillRequestInput, type AiRequest } from '@alldoc/shared';
 import { describe, expect, it } from 'vitest';
 import { toProposals } from './convert';
-import { MockProvider } from './mock';
+import { checkFills } from './fillcheck';
+import { fillKeyOf, MockProvider } from './mock';
 
 const req = (over: Partial<AiRequest> & Pick<AiRequest, 'document'>): AiRequest => ({ mode: 'chat', instruction: '맞춤법', ...over });
 
@@ -140,5 +141,60 @@ describe('데모 AI와 머리말·꼬리말·각주 안의 글', () => {
     for (const p of plain.proposals) expect(p.ops.map((o) => o.paragraph)).toEqual([0]);
     const named = await mock.propose({ request: req({ mode: 'format_check', criteria: 'rules', rulesText: '캡션은 10pt', document: withCaption }) });
     for (const p of named.proposals) expect(p.ops.map((o) => o.paragraph)).toEqual([0, 1]);
+  });
+});
+
+describe('데모 AI 양식 채우기', () => {
+  const field = (id: string, label: string) => ({ id, kind: 'empty' as const, label, current: '', guides: [] });
+  const fillReq = (over: Partial<AiFillRequestInput> = {}) =>
+    AiFillRequestSchema.parse({
+      fields: [field('f1', '기업 정보 · 기업명'), field('f2', '대표자'), field('f3', '참여 인력 · 성명'), field('f4', '참여 인력 · 성명'), field('f5', '참여 인력 · 성명'), field('f6', ''), field('f7', '연락처')],
+      materials: [
+        { id: 'm1', name: '자료 1', paragraphs: ['회사 소개', '  기업명 ： 주식회사   한빛  ', '성명: 김가나', '대표자:'] },
+        { id: 'm2', name: '자료 2', paragraphs: ['성명 : 이다라', `대표자: ${'박'.repeat(5000)}`] },
+      ],
+      ...over,
+    });
+
+  it('열쇠는 label 을 " · " 로 나눈 마지막 조각이다', () => {
+    expect(fillKeyOf('기업 정보 · 기업명 ')).toBe('기업명');
+    expect(fillKeyOf('대표자')).toBe('대표자');
+    expect(fillKeyOf('')).toBe('');
+  });
+
+  it('"열쇠: 값" 문단을 찾아 값과 그 문단을 근거로 낸다. 같은 열쇠의 칸은 차례로 다음 문단을 쓴다', async () => {
+    const r = await new MockProvider().fill({ request: fillReq() });
+    const by = new Map(r.answers.map((a) => [a.field, a]));
+    expect(by.get('f1')).toEqual({ field: 'f1', text: '주식회사   한빛', evidence: [{ material: 'm1', paragraph: 1, quote: '기업명 ： 주식회사 한빛' }], note: null });
+    expect(by.get('f3')).toMatchObject({ text: '김가나', evidence: [{ material: 'm1', paragraph: 2 }] });
+    expect(by.get('f4')).toMatchObject({ text: '이다라', evidence: [{ material: 'm2', paragraph: 0, quote: '성명 : 이다라' }] });
+    expect(by.get('f5')).toEqual({ field: 'f5', text: null, evidence: [], note: "자료에서 '성명'에 해당하는 내용을 찾지 못했어요." });
+    expect(by.get('f6')?.text).toBeNull();
+    expect(by.get('f7')?.note).toBe("자료에서 '연락처'에 해당하는 내용을 찾지 못했어요.");
+    // "대표자:" 처럼 값이 없는 문단은 맞지 않고, 다음 문단의 값은 4,000자, 근거는 300자로 자른다
+    expect(by.get('f2')?.text).toHaveLength(4000);
+    expect(by.get('f2')?.evidence[0]).toMatchObject({ material: 'm2', paragraph: 1 });
+    expect(by.get('f2')?.evidence[0]?.quote).toHaveLength(300);
+    expect(r.reply).toContain('4곳을 제안했고 3곳은 못 채웠어요');
+    expect(r.usage).toEqual({ modelRequested: 'mock', modelServed: 'mock', fallback: false, parts: [] });
+  });
+
+  it('데모 답은 서버 검증(fillcheck)을 그대로 통과한다', async () => {
+    const req = fillReq();
+    const r = await new MockProvider().fill({ request: req });
+    const checked = checkFills(r.answers, req);
+    expect(checked.fills.map((f) => f.field)).toEqual(['f1', 'f2', 'f3', 'f4']);
+    expect(checked.blanks.map((b) => [b.field, b.reason])).toEqual([
+      ['f5', 'no_source'],
+      ['f6', 'no_source'],
+      ['f7', 'no_source'],
+    ]);
+    expect(checked.dropped).toBe(0);
+  });
+
+  it('열쇠에 정규식 기호가 있어도 글자 그대로 찾는다', async () => {
+    const req = fillReq({ fields: [field('f1', '금액(원)')], materials: [{ id: 'm1', name: 'a', paragraphs: ['금액원: 1', '금액(원): 3,000'] }] });
+    const r = await new MockProvider().fill({ request: req });
+    expect(r.answers[0]).toMatchObject({ text: '3,000', evidence: [{ paragraph: 1 }] });
   });
 });

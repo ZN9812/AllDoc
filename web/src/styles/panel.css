@@ -685,6 +685,145 @@
   border-radius: var(--radius);
 }
 
+/* AI 로 채우기(W3): 자료 묶음과 카드의 AI 제안 표시 */
+.fm-ai {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--chrome);
+}
+
+.fm-ai > summary {
+  padding: 8px 12px;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.fm-ai-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+  min-width: 0;
+}
+
+.fm-mats {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fm-mat {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 13px;
+}
+
+.fm-mat-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fm-mat small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.fm-paste {
+  resize: vertical;
+}
+
+.fm-ai-gate {
+  padding: 10px 12px;
+}
+
+.fm-ai-result p {
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fm-ai-badge {
+  border-color: var(--ai);
+  color: var(--ai-ink);
+  background: var(--ai-bg);
+  margin-left: 6px;
+}
+
+.fm-aid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fm-aid-top .fm-ai-badge {
+  margin-left: 0;
+}
+
+.fm-ai-check {
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fm-ai-check b {
+  color: var(--warn);
+}
+
+.fm-ai-ev {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.fm-ai-ev summary {
+  cursor: pointer;
+}
+
+.fm-ai-ev ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fm-ai-ev li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-wrap: anywhere;
+}
+
+.fm-ai-src {
+  font-weight: 600;
+}
+
+.fm-ai-ev q {
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+.fm-ai-blank {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 /* 변경 내역 */
 .ch-head {
   display: flex;

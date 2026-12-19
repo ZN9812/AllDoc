@@ -13,11 +13,14 @@ export type AiMode = (typeof AI_MODES)[number];
 /**
  * 서버 안의 AI 작업. 작업마다 모델·시스템 프롬프트를 따로 정할 수 있다(docs/AI.md).
  * LaTeX 프로젝트의 대화는 tex_chat, 오류 고치기는 tex_fix 로 보낸다.
+ * form_fill 은 AI 로 양식 채우기(POST /api/ai/fill, formfill.ts)이며 제안 요청(AiRequest)으로는 가지 않는다.
  */
-export const AI_TASKS = ['chat', 'format_check', 'tex_chat', 'tex_fix'] as const;
+export const AI_TASKS = ['chat', 'format_check', 'tex_chat', 'tex_fix', 'form_fill'] as const;
 export type AiTask = (typeof AI_TASKS)[number];
+/** 제안(POST /api/ai/propose)으로 처리하는 작업 */
+export type ProposeTask = Exclude<AiTask, 'form_fill'>;
 
-export function taskOf(req: Pick<AiRequest, 'mode' | 'document'>): AiTask {
+export function taskOf(req: Pick<AiRequest, 'mode' | 'document'>): ProposeTask {
   if (req.document.kind === 'tex') return req.mode === 'tex_fix' ? 'tex_fix' : 'tex_chat';
   return req.mode === 'tex_fix' ? 'chat' : req.mode;
 }

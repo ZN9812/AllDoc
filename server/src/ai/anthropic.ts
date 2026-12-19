@@ -1,9 +1,9 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import type { AiTaskSettings } from '../config';
-import { buildMessages } from './prompt';
-import { AiOutputSchema, type AiOutput } from './schema';
-import { ProviderFailedError, ProviderRefusedError, type AiProvider, type ProposeInput, type ProviderResult, type ProviderUsage, type UsagePart } from './types';
+import { buildFillMessages, buildMessages, type PromptMessage } from './prompt';
+import { AiFillOutputSchema, AiOutputSchema, type AiFillOutput, type AiOutput } from './schema';
+import { ProviderFailedError, ProviderRefusedError, type AiProvider, type FillInput, type FillResult, type ProposeInput, type ProviderResult, type ProviderUsage, type UsagePart } from './types';
 
 /** 모델이 정책상 거절하면 서버 쪽에서 대체 모델로 다시 시도하게 하는 Anthropic 베타 기능 */
 export const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
@@ -16,7 +16,8 @@ export interface AnthropicLike {
 
 interface ParsedMessage {
   stop_reason: string | null;
-  parsed_output: AiOutput | null;
+  /** 구조화 출력을 읽은 값. 모양은 보낸 형식(AiOutputSchema·AiFillOutputSchema)을 따른다. */
+  parsed_output: unknown;
   content?: unknown;
   model?: string;
   usage?: RawUsage;
@@ -104,6 +105,18 @@ export class AnthropicProvider implements AiProvider {
   }
 
   async propose({ request, signal }: ProposeInput): Promise<ProviderResult> {
+    const { out, usage } = await this.call<AiOutput>(buildMessages(request, { cacheDocument: this.settings.promptCache === 'document' }), zodOutputFormat(AiOutputSchema), signal);
+    return { reply: out.reply, proposals: out.proposals, usage };
+  }
+
+  /** 양식 채우기. 자료는 이 요청에만 실어 보낸다(promptCache=document 면 자료 부분에 캐시 표시). */
+  async fill({ request, signal }: FillInput): Promise<FillResult> {
+    const { out, usage } = await this.call<AiFillOutput>(buildFillMessages(request, { cacheDocument: this.settings.promptCache === 'document' }), zodOutputFormat(AiFillOutputSchema), signal);
+    return { reply: out.reply, answers: out.answers, usage };
+  }
+
+  /** 한 번 호출하고 거절·끊김·형식 오류를 가린다. propose·fill 이 함께 쓴다. */
+  private async call<T>(messages: PromptMessage[], format: unknown, signal: AbortSignal | undefined): Promise<{ out: T; usage: ProviderUsage | undefined }> {
     const params = {
       model: this.settings.model,
       max_tokens: this.settings.maxTokens,
@@ -112,9 +125,9 @@ export class AnthropicProvider implements AiProvider {
         this.settings.promptCache === 'off'
           ? this.settings.systemPrompt
           : [{ type: 'text', text: this.settings.systemPrompt, cache_control: { type: 'ephemeral' } }],
-      messages: buildMessages(request, { cacheDocument: this.settings.promptCache === 'document' }),
-      // 구조화된 출력: 응답이 AiOutputSchema 모양의 JSON 으로 보장된다. effort 는 기본값에 기대지 않고 명시한다.
-      output_config: { effort: this.settings.effort, format: zodOutputFormat(AiOutputSchema) },
+      messages,
+      // 구조화된 출력: 응답이 보낸 스키마 모양의 JSON 으로 보장된다. effort 는 기본값에 기대지 않고 명시한다.
+      output_config: { effort: this.settings.effort, format },
     };
 
     let message: ParsedMessage;
@@ -131,7 +144,7 @@ export class AnthropicProvider implements AiProvider {
     }
     const out = message.parsed_output;
     if (!out) throw new ProviderFailedError('AI 응답을 이해하지 못했어요. 다시 시도해 주세요.', undefined, usage);
-    return { reply: out.reply, proposals: out.proposals, usage };
+    return { out: out as T, usage };
   }
 
   /**

@@ -3,7 +3,7 @@
 한글(HWP·HWPX)·Word(DOCX)·TXT/MD 를 브라우저에서 편집하고 PDF 는 보기만 하는 웹 편집기다. AI 는 서식·문장 변경을 **제안만** 하고, 사용자가 적용한 것만 문서에 반영된다.
 "AllDoc"은 임시 이름이다. 라이선스는 AGPL-3.0. 제품 명세 `docs/SPEC.md`, 화면 규칙 `docs/DESIGN.md`, AI 연결 `docs/AI.md`, 배포와 **알려진 한계(확인한 수치 포함)** `docs/DEPLOY.md`, 한글 캡션 조사 `docs/CAPTION.md`, 제품화(계정·요금제·베타·결제) 계획 `docs/PRODUCT.md`(M1 구현, M4 는 코드 부분만 구현: 비공개 베타·하단 사업자 정보·정책 화면·가격 근거 보고. 사업자등록·약관·PG·가격은 사용자가 할 일, 결제 M5 는 아직), LaTeX 편집 설계와 구현 상태 `docs/LATEX.md`(M2 편집·컴파일, M3 AI 제안 구현. M3 는 데모 AI 로만 시험), 운영 기반(호스팅·서버 밖 백업·감시·배포·비밀값) 설계 `docs/INFRA.md`(아직 구현 전). `docs/TRUST.md` 는 검토 후 **진행하지 않기로 한** 존재 증명·종단간 암호화 저장 설계 기록이다(다시 제안하기 전에 읽는다).
 
-**다음 목표와 개발 지침은 `docs/WORKFLOW.md`**(2026-12-16 사용자 결정): 웹에서 양식을 파악해 AI 가 계획하고 채우는 문서 워크플로우. HWP·HWPX 양식 채우기부터 만들며, W1 양식 분석("양식" 탭, `web/src/forms`)과 W2 의 세 묶음(칸마다 직접 써서 넣기·되돌리기 `web/src/engines/hwp/fill.ts`, 고르는 칸 표시 `web/src/forms/choices.ts`, 본문 표·표 안의 표의 행 추가·지우기 `web/src/engines/hwp/rows.ts`)을 구현했다. 새 기능을 만들기 전에 읽고, "미정" 항목은 추측하지 말고 사용자에게 묻는다.
+**다음 목표와 개발 지침은 `docs/WORKFLOW.md`**(2026-12-16 사용자 결정): 웹에서 양식을 파악해 AI 가 계획하고 채우는 문서 워크플로우. HWP·HWPX 양식 채우기부터 만들며, W1 양식 분석("양식" 탭, `web/src/forms`), W3 첫 묶음(자료로 칸 채우기 제안과 검토: 요청·응답 `shared/src/formfill.ts`, 근거 검사 `server/src/ai/fillcheck.ts`, 요청 만들기 `web/src/forms/aifill.ts`·자료 읽기 `web/src/forms/materials.ts`, 화면 `web/src/editor/AiFillBox.tsx`. 계획·승인·질문·PDF 자료는 아직)과 W2 의 세 묶음(칸마다 직접 써서 넣기·되돌리기 `web/src/engines/hwp/fill.ts`, 고르는 칸 표시 `web/src/forms/choices.ts`, 본문 표·표 안의 표의 행 추가·지우기 `web/src/engines/hwp/rows.ts`)을 구현했다. 새 기능을 만들기 전에 읽고, "미정" 항목은 추측하지 말고 사용자에게 묻는다.
 
 ## 작업 규칙
 - 사용자에게 보이는 글은 모두 한국어로 쓴다: 답변, 화면 문구, 문서, 오류 메시지, 시험 이름, 커밋 메시지.
@@ -19,6 +19,7 @@
 shared/  웹·서버 공용 타입과 zod 스키마 (문단 위치 CellPlace·AreaPlace, 변경 Op, textGuard)
 web/     React 19 + Vite + vitest. 문서 엔진 web/src/engines/{hwp,docx,...}, 화면 web/src/editor
 server/  Hono. 로그인·계정·비공개 베타 초대(server/src/auth/invites.ts)·요금제 한도·AI 중계·원장·LaTeX 컴파일 중계(server/src/tex: 해시 대조·대기열·가짜 컴파일러).
+         양식 채우기 POST /api/ai/fill(작업 form_fill, 관문은 /api/ai/propose 와 같은 openAiSession): AI 답의 근거가 자료 문단에 글자 그대로 있는지 server/src/ai/fillcheck.ts 가 확인하고 없는 값은 버린다.
          운영 정보 GET /api/site(하단 사업자 정보·문의 창구·정책 파일). SQLite 는 server/src/db(번호 붙은 마이그레이션), 관리자 도구 server/src/admin.ts, 가격 근거 보고 server/src/ledger-report.ts.
          AI 프롬프트와 데모 AI 는 server/src/ai/{prompt,mock}.ts. LaTeX 블록 나누기·검증 규칙은 shared/src/tex/{chunk,check}.ts(웹·서버 공용)
 compiler/ LaTeX 컴파일 일꾼(별도 이미지 compiler/Dockerfile). bubblewrap 격리, 탈출 시험 compiler/test/escape/run.ts
@@ -61,4 +62,4 @@ npm run test:escape -w compiler                                            # 탈
 - 카드 위치 문구: `shared/src/style.ts`(`areaLabel`)와 `web/src/ai/guards.ts`.
 
 ## 아직 확인하지 못한 것
-진짜 Claude 호출(API 키 없이 가짜 클라이언트로만 시험), 구글 로그인, Microsoft Word 에서 고친 파일 열기, 실제 휴대폰. 한컴오피스는 한글 2022 로 양식 채우기·행 추가로 만든 파일 열 개(표 안의 표에 행을 넣은 세 개 포함)만 열어 봤고(`docs/WORKFLOW.md` "W2 구현 상태"), AI 제안을 적용한 파일은 열어 보지 않았다.
+진짜 Claude 호출(API 키 없이 가짜 클라이언트로만 시험. 양식 채우기 `form_fill` 은 진짜 호출로 해 본 적이 없고 `live-check` 도 아직 돌리지 않는다), 구글 로그인, Microsoft Word 에서 고친 파일 열기, 실제 휴대폰. 한컴오피스는 한글 2022 로 양식 채우기·행 추가로 만든 파일 열 개(표 안의 표에 행을 넣은 세 개 포함)만 열어 봤고(`docs/WORKFLOW.md` "W2 구현 상태"), AI 제안을 적용한 파일은 열어 보지 않았다.

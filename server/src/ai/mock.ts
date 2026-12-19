@@ -1,8 +1,9 @@
 // 실제 AI 없이 정해진 규칙으로 제안을 만드는 데모/개발용 연결부.
 // 화면 흐름(제안 → 적용/취소/되돌리기)을 API 키 없이 시험하고 보여 주려는 것이며, 실제 AI 의 품질을 대신하지 않는다.
-import { eunNeun, euro, eulReul, iGa, isFormatKind, type DocSummary } from '@alldoc/shared';
-import type { RawOp, RawProposal } from './schema';
-import type { AiProvider, ProposeInput, ProviderResult } from './types';
+import { eunNeun, euro, eulReul, iGa, isFormatKind, MAX_FILL_QUOTE, MAX_FILL_TEXT, type AiFillRequest, type DocSummary } from '@alldoc/shared';
+import { clip, normalizeSpace } from './fillcheck';
+import type { RawFillAnswer, RawOp, RawProposal } from './schema';
+import type { AiProvider, FillInput, FillResult, ProposeInput, ProviderResult } from './types';
 
 /** 틀린 말 → 맞는 말(사전을 미리 정해 둔 오탈자만 다룬다) */
 const TYPOS: Array<[wrong: string, right: string]> = [
@@ -148,9 +149,65 @@ function texFix(request: ProposeInput['request']): Omit<ProviderResult, 'usage'>
   };
 }
 
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** 자료를 순서대로, 문단을 순서대로 훑어 k번째(0부터)로 맞은 문단 */
+function nthMatch(request: AiFillRequest, re: RegExp, k: number): { material: string; paragraph: number; paragraphText: string; value: string } | null {
+  let seen = 0;
+  for (const m of request.materials) {
+    for (let i = 0; i < m.paragraphs.length; i++) {
+      const p = m.paragraphs[i] as string;
+      const r = re.exec(p);
+      if (r && seen++ === k) return { material: m.id, paragraph: i, paragraphText: p, value: r[1] as string };
+    }
+  }
+  return null;
+}
+
+/** 칸의 열쇠: label 을 " · " 로 나눈 마지막 조각(앞뒤 공백 제거) */
+export function fillKeyOf(label: string): string {
+  return (label.split(' · ').at(-1) ?? '').trim();
+}
+
+/**
+ * 양식 채우기(데모): 자료에서 "열쇠: 값" 모양의 문단을 찾아 값으로 넣는다(종단 시험이 이 규칙에 기댄다).
+ * - 열쇠 = label 을 " · " 로 나눈 마지막 조각. 비면 못 채움.
+ * - 자료를 순서대로, 문단을 순서대로 훑어 `^\s*열쇠\s*[:：]\s*(.+)$` 에 맞는 문단을 모은다.
+ *   같은 열쇠의 칸이 여럿이면 요청 순서대로 k번째 칸이 k번째로 맞은 문단을 쓴다(모자라면 못 채움).
+ * - 값 = 잡힌 글(앞뒤 공백 제거, 4,000자까지), 근거 = 그 문단(공백 정리, 300자까지)과 문단 번호.
+ */
+export function mockFill(request: AiFillRequest): Omit<FillResult, 'usage'> {
+  const used = new Map<string, number>();
+  const answers: RawFillAnswer[] = [];
+  let filled = 0;
+  for (const f of request.fields) {
+    const key = fillKeyOf(f.label);
+    const k = used.get(key) ?? 0;
+    used.set(key, k + 1);
+    const notFound = (): RawFillAnswer => ({ field: f.id, text: null, evidence: [], note: `자료에서 '${key}'에 해당하는 내용을 찾지 못했어요.` });
+    if (key === '') {
+      answers.push({ field: f.id, text: null, evidence: [], note: '항목 이름이 없어 자료에서 찾지 못했어요.' });
+      continue;
+    }
+    const re = new RegExp(`^\\s*${escapeRegExp(key)}\\s*[:：]\\s*(.+)$`);
+    const hit = nthMatch(request, re, k);
+    const text = hit ? clip(hit.value.trim(), MAX_FILL_TEXT) : '';
+    if (hit && text !== '') {
+      answers.push({ field: f.id, text, evidence: [{ material: hit.material, paragraph: hit.paragraph, quote: clip(normalizeSpace(hit.paragraphText), MAX_FILL_QUOTE) }], note: null });
+      filled++;
+    } else answers.push(notFound());
+  }
+  const missed = request.fields.length - filled;
+  return { reply: `(데모) ${filled}곳을 제안했고 ${missed}곳은 못 채웠어요. 이 답변은 실제 AI가 아닌 예시예요.`, answers };
+}
+
 export class MockProvider implements AiProvider {
   readonly id = 'mock';
   readonly demo = true;
+
+  async fill({ request }: FillInput): Promise<FillResult> {
+    return { ...mockFill(request), usage: { modelRequested: 'mock', modelServed: 'mock', fallback: false, parts: [] } };
+  }
 
   async propose({ request }: ProposeInput): Promise<ProviderResult> {
     // 원장에는 모델 mock, 토큰 0 으로 남는다(실제 AI 비용이 없음).

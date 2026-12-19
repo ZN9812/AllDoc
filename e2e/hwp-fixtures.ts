@@ -713,3 +713,19 @@ export function makeHwpLongForm(name = 'long-form.hwp'): Upload {
   });
   return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
 }
+
+/** 줄마다 문단 하나인 한글 문서(AI 로 채우기의 근거 자료 시험용) */
+export function makeHwpLines(lines: string[], name = 'material.hwp'): Upload {
+  const Doc = core();
+  const d = Doc.createEmpty();
+  d.createBlankDocument();
+  let p = 0;
+  lines.forEach((line, i) => {
+    d.insertText(0, p, 0, line);
+    if (i < lines.length - 1) {
+      d.splitParagraph(0, p, d.getParagraphLength(0, p));
+      p++;
+    }
+  });
+  return { name, mimeType: 'application/octet-stream', buffer: Buffer.from(d.exportHwp()) };
+}

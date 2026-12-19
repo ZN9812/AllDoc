@@ -15,7 +15,7 @@ export interface AiEventInput {
   userId: string | null;
   /** 요청 당시의 요금제(로그인 없는 설치는 anonymous) */
   planId: string | null;
-  /** 서버 안의 AI 작업(chat·format_check·tex_chat·tex_fix) */
+  /** 서버 안의 AI 작업(chat·format_check·tex_chat·tex_fix·form_fill). form_fill 의 proposals 는 채운 칸 수, dropped 는 서버가 버린 답 수 */
   task: AiTask;
   provider: string;
   /** 사용량을 받지 못한 실패에서도 어떤 모델에 보냈는지 남긴다 */

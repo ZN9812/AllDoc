@@ -54,7 +54,7 @@ export interface Config {
   backup: { dir: string; keep: number };
   webDist: string;
   allowedOrigins: string[];
-  /** 작업별 AI 설정(chat·format_check·tex_chat·tex_fix) */
+  /** 작업별 AI 설정(chat·format_check·tex_chat·tex_fix·form_fill) */
   ai: Record<AiTask, AiTaskSettings>;
   /** 요금제 목록과 기본 요금제. PLANS_CONFIG_PATH 가 없으면 DAILY_AI_LIMIT 로 만든 free 하나 */
   plans: { defaultPlanId: string; list: Plan[] };
@@ -200,7 +200,13 @@ export const AiConfigFileSchema = z
   .object({
     default: TaskFileSchema.optional(),
     tasks: z
-      .object({ chat: TaskFileSchema.optional(), format_check: TaskFileSchema.optional(), tex_chat: TaskFileSchema.optional(), tex_fix: TaskFileSchema.optional() })
+      .object({
+        chat: TaskFileSchema.optional(),
+        format_check: TaskFileSchema.optional(),
+        tex_chat: TaskFileSchema.optional(),
+        tex_fix: TaskFileSchema.optional(),
+        form_fill: TaskFileSchema.optional(),
+      } satisfies Record<AiTask, unknown>)
       .strict()
       .optional(),
   })

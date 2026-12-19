@@ -1,10 +1,11 @@
-// 진짜 Claude 호출 확인(M0 ③). 작업 4개(chat·format_check·tex_chat·tex_fix)에 정해 둔 작은 예시 문서를 실제 API 로 보내고,
+// 진짜 Claude 호출 확인(M0 ③). 제안 작업 4개(chat·format_check·tex_chat·tex_fix)에 정해 둔 작은 예시 문서를 실제 API 로 보내고,
 // 응답 모양·사용량·캐시 적중·대체 모델 옵션 수락·원가를 확인한다. 돈이 들므로 --yes 가 있어야 돈다.
 //   ANTHROPIC_API_KEY=... node --disable-warning=ExperimentalWarning server/dist/live-check.js --yes [--repeat 2] [--tasks chat,tex_fix] [--out 결과.json]
 // 설정(AI_CONFIG_PATH 의 모델·추론 강도·캐시 범위)은 서버와 같다. 기록은 임시(메모리) 원장에만 남고 서버 데이터 파일은 건드리지 않는다.
 // 결과에는 숫자·모델 이름·응답 종료 이유만 담는다(예시 문서도 지어낸 글이다).
+// 양식 채우기(form_fill)는 아직 이 도구로 확인하지 않는다(LIVE_TASKS 에서 뺀다).
 import Anthropic from '@anthropic-ai/sdk';
-import { AI_TASKS, AiRequestSchema, splitTex, type AiRequest, type AiTask, type DocSummary } from '@alldoc/shared';
+import { AI_TASKS, AiRequestSchema, splitTex, type AiRequest, type AiTask, type DocSummary, type ProposeTask } from '@alldoc/shared';
 import { AnthropicProvider, type AnthropicLike } from './ai/anthropic';
 import { toProposals } from './ai/convert';
 import { ProviderFailedError, ProviderRefusedError, type ProviderUsage } from './ai/types';
@@ -22,8 +23,11 @@ function texDoc(): DocSummary {
   };
 }
 
+/** 이 도구가 확인하는 작업(제안 작업). form_fill 은 아직 빠져 있다. */
+export const LIVE_TASKS = AI_TASKS.filter((t): t is ProposeTask => t !== 'form_fill');
+
 /** 작업별 예시 요청(지어낸 짧은 글). 서버가 받는 것과 같은 스키마로 검사한다. */
-export function sampleRequest(task: AiTask): AiRequest {
+export function sampleRequest(task: ProposeTask): AiRequest {
   const raw: AiRequest =
     task === 'chat'
       ? {
@@ -86,7 +90,7 @@ export function recordingClient(inner: AnthropicLike, sink: RawCallRecord[]): An
 }
 
 export interface CallResult {
-  task: AiTask;
+  task: ProposeTask;
   attempt: number;
   outcome: AiOutcome;
   error: string | null;
@@ -127,12 +131,12 @@ const sumParts = (u: ProviderUsage | undefined, k: 'inputTokens' | 'outputTokens
 /** 정해 둔 예시로 작업마다 repeat 번 진짜 호출을 하고 결과를 모은다. makeClient 는 시험에서 가짜로 바꾼다. */
 export async function runLiveCheck(opts: {
   settings: Record<AiTask, AiTaskSettings>;
-  tasks?: readonly AiTask[];
+  tasks?: readonly ProposeTask[];
   repeat?: number;
   makeClient?: (s: AiTaskSettings) => AnthropicLike;
   now?: () => Date;
 }): Promise<LiveCheckResult> {
-  const tasks = opts.tasks ?? AI_TASKS;
+  const tasks = opts.tasks ?? LIVE_TASKS;
   const repeat = opts.repeat ?? 2;
   const now = opts.now ?? (() => new Date());
   const makeClient =
@@ -241,15 +245,15 @@ export function formatLiveCheck(r: LiveCheckResult): string {
   return lines.join('\n');
 }
 
-export function parseLiveArgs(argv: string[]): { yes: boolean; repeat: number; tasks: AiTask[]; out: string | null } {
+export function parseLiveArgs(argv: string[]): { yes: boolean; repeat: number; tasks: ProposeTask[]; out: string | null } {
   const get = (n: string) => {
     const i = argv.indexOf(n);
     return i >= 0 ? argv[i + 1] : undefined;
   };
   const repeat = Number(get('--repeat') ?? 2);
   if (!Number.isInteger(repeat) || repeat < 1 || repeat > 5) throw new Error('--repeat 는 1–5 의 정수여야 해요.');
-  const tasks = (get('--tasks') ?? AI_TASKS.join(',')).split(',').map((t) => t.trim()) as AiTask[];
-  for (const t of tasks) if (!(AI_TASKS as readonly string[]).includes(t)) throw new Error(`모르는 작업이에요: ${t} (${AI_TASKS.join(', ')})`);
+  const tasks = (get('--tasks') ?? LIVE_TASKS.join(',')).split(',').map((t) => t.trim()) as ProposeTask[];
+  for (const t of tasks) if (!(LIVE_TASKS as readonly string[]).includes(t)) throw new Error(`모르는 작업이에요: ${t} (${LIVE_TASKS.join(', ')})`);
   return { yes: argv.includes('--yes'), repeat, tasks, out: get('--out') ?? null };
 }
 

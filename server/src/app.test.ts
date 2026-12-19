@@ -1,11 +1,11 @@
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ACCOUNT_DELETE_CONFIRM, type AiRequest, type AiResponse, type ErrorResponse, type MeResponse, type PolicyResponse, type SiteInfo } from '@alldoc/shared';
+import { ACCOUNT_DELETE_CONFIRM, AiFillResponseSchema, type AiFillRequestInput, type AiFillResponse, type AiRequest, type AiResponse, type ErrorResponse, type MeResponse, type PolicyResponse, type SiteInfo } from '@alldoc/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type AppDeps } from './app';
 import { MockProvider } from './ai/mock';
-import { ProviderFailedError, ProviderRefusedError, type AiProvider, type ProviderResult } from './ai/types';
+import { ProviderFailedError, ProviderRefusedError, type AiProvider, type FillResult, type ProviderResult } from './ai/types';
 import { AuditLog } from './audit';
 import { deletedAlias } from './auth/deletion';
 import { AccountStore } from './auth/accounts';
@@ -17,6 +17,11 @@ import { QuotaStore } from './quota';
 import { testConfig } from './test-support/helpers';
 
 const NOW = new Date('2026-10-01T03:00:00Z'); // 한국 시간 12시
+
+/** 제안만 시험하는 가짜 연결부의 양식 채우기(불리면 시험이 실패한다) */
+const noFill: AiProvider['fill'] = async () => {
+  throw new Error('이 시험에서는 양식 채우기를 부르지 않아요.');
+};
 
 const doc = { kind: 'docx' as const, paragraphs: [{ index: 0, text: '몇일 뒤에 만나요', char: {}, para: {} }] };
 const chatBody = (over: Partial<AiRequest> = {}): AiRequest => ({ mode: 'chat', instruction: '맞춤법을 확인해 줘', document: doc, ...over });
@@ -46,7 +51,7 @@ function setup(env: Record<string, string> = {}, over: Partial<AppDeps> = {}) {
     entitlements,
     audit,
     invites,
-    providers: { chat: provider, format_check: provider, tex_chat: provider, tex_fix: provider },
+    providers: { chat: provider, format_check: provider, tex_chat: provider, tex_fix: provider, form_fill: provider },
     now: () => NOW,
     log: () => undefined,
     ...over,
@@ -96,7 +101,7 @@ describe('내 정보(/api/me)', () => {
   });
 
   it('AI 가 연결되지 않았으면 그렇게 알려 준다', async () => {
-    const { app } = setup({}, { providers: { chat: null, format_check: null, tex_chat: null, tex_fix: null } });
+    const { app } = setup({}, { providers: { chat: null, format_check: null, tex_chat: null, tex_fix: null, form_fill: null } });
     const me = (await (await app.request('/api/me')).json()) as MeResponse;
     expect(me.ai).toEqual({ available: false, demo: false, provider: 'none' });
   });
@@ -259,8 +264,8 @@ describe('AI 제안(/api/ai/propose)', () => {
   });
 
   it('AI 서비스 문제로 실패하면 502 로 알리고 사용 횟수를 돌려준다', async () => {
-    const failing: AiProvider = { id: 'x', demo: false, propose: async () => { throw new ProviderFailedError('AI 서비스가 지금 혼잡해요.'); } };
-    ctx = setup({}, { providers: { chat: failing, format_check: failing, tex_chat: failing, tex_fix: failing } });
+    const failing: AiProvider = { id: 'x', demo: false, fill: noFill, propose: async () => { throw new ProviderFailedError('AI 서비스가 지금 혼잡해요.'); } };
+    ctx = setup({}, { providers: { chat: failing, format_check: failing, tex_chat: failing, tex_fix: failing, form_fill: failing } });
     const cookie = await login(ctx.app);
     const res = await post(ctx.app, chatBody(), cookie);
     expect(res.status).toBe(502);
@@ -270,8 +275,8 @@ describe('AI 제안(/api/ai/propose)', () => {
   });
 
   it('예상하지 못한 오류도 사용자에게 내부 내용을 보이지 않고 횟수를 돌려준다', async () => {
-    const broken: AiProvider = { id: 'x', demo: false, propose: async () => { throw new Error('sk-secret internal'); } };
-    ctx = setup({}, { providers: { chat: broken, format_check: broken, tex_chat: broken, tex_fix: broken } });
+    const broken: AiProvider = { id: 'x', demo: false, fill: noFill, propose: async () => { throw new Error('sk-secret internal'); } };
+    ctx = setup({}, { providers: { chat: broken, format_check: broken, tex_chat: broken, tex_fix: broken, form_fill: broken } });
     const cookie = await login(ctx.app);
     const res = await post(ctx.app, chatBody(), cookie);
     expect(res.status).toBe(502);
@@ -280,8 +285,8 @@ describe('AI 제안(/api/ai/propose)', () => {
   });
 
   it('모델이 거절하면 422 로 알리고 횟수는 돌려주지 않는다', async () => {
-    const refusing: AiProvider = { id: 'x', demo: false, propose: async () => { throw new ProviderRefusedError(); } };
-    ctx = setup({}, { providers: { chat: refusing, format_check: refusing, tex_chat: refusing, tex_fix: refusing } });
+    const refusing: AiProvider = { id: 'x', demo: false, fill: noFill, propose: async () => { throw new ProviderRefusedError(); } };
+    ctx = setup({}, { providers: { chat: refusing, format_check: refusing, tex_chat: refusing, tex_fix: refusing, form_fill: refusing } });
     const cookie = await login(ctx.app);
     const res = await post(ctx.app, chatBody(), cookie);
     expect(res.status).toBe(422);
@@ -291,8 +296,8 @@ describe('AI 제안(/api/ai/propose)', () => {
 
   it('같은 사용자의 요청이 끝나기 전에 또 보내면 거절하고 횟수를 쓰지 않는다', async () => {
     let release: (r: ProviderResult) => void = () => undefined;
-    const slow: AiProvider = { id: 'x', demo: false, propose: () => new Promise<ProviderResult>((r) => (release = r)) };
-    ctx = setup({}, { providers: { chat: slow, format_check: slow, tex_chat: slow, tex_fix: slow } });
+    const slow: AiProvider = { id: 'x', demo: false, fill: noFill, propose: () => new Promise<ProviderResult>((r) => (release = r)) };
+    ctx = setup({}, { providers: { chat: slow, format_check: slow, tex_chat: slow, tex_fix: slow, form_fill: slow } });
     const cookie = await login(ctx.app);
     const first = post(ctx.app, chatBody(), cookie);
     await vi.waitFor(() => expect(ctx.quota.used('dev:테스터', '2026-10-01')).toBe(1));
@@ -309,6 +314,7 @@ describe('AI 제안(/api/ai/propose)', () => {
     const sloppy: AiProvider = {
       id: 'x',
       demo: false,
+      fill: noFill,
       propose: async () => ({
         reply: '두 개 찾았어요.',
         proposals: [
@@ -317,7 +323,7 @@ describe('AI 제안(/api/ai/propose)', () => {
         ],
       }),
     };
-    ctx = setup({}, { providers: { chat: sloppy, format_check: sloppy, tex_chat: sloppy, tex_fix: sloppy } });
+    ctx = setup({}, { providers: { chat: sloppy, format_check: sloppy, tex_chat: sloppy, tex_fix: sloppy, form_fill: sloppy } });
     const body = (await (await post(ctx.app, chatBody(), await login(ctx.app))).json()) as AiResponse;
     expect(body.proposals).toHaveLength(1);
     expect(body.reply).toContain('1개는 제외했어요');
@@ -345,7 +351,7 @@ describe('AI 제안(/api/ai/propose)', () => {
   });
 
   it('AI 가 연결되지 않은 서버는 503', async () => {
-    ctx = setup({}, { providers: { chat: null, format_check: null, tex_chat: null, tex_fix: null } });
+    ctx = setup({}, { providers: { chat: null, format_check: null, tex_chat: null, tex_fix: null, form_fill: null } });
     const res = await post(ctx.app, chatBody(), await login(ctx.app));
     expect(res.status).toBe(503);
     expect((await errorOf(res)).code).toBe('ai_unavailable');
@@ -364,13 +370,13 @@ describe('AI 제안(/api/ai/propose)', () => {
   });
 
   it('LaTeX 프로젝트의 대화는 tex_chat, 오류 고치기는 tex_fix 연결부로 가고, 원장에 작업 이름이 남는다', async () => {
-    const mk = (name: string): AiProvider => ({ id: name, demo: false, propose: vi.fn(async () => ({ reply: name, proposals: [] })) });
+    const mk = (name: string): AiProvider => ({ id: name, demo: false, fill: noFill, propose: vi.fn(async () => ({ reply: name, proposals: [] })) });
     const chat = mk('chat');
     const texChat = mk('tex_chat');
     const texFix = mk('tex_fix');
     const db = openDb(':memory:');
     const ledger = new LedgerStore(db);
-    ctx = setup({}, { providers: { chat, format_check: null, tex_chat: texChat, tex_fix: texFix }, ledger });
+    ctx = setup({}, { providers: { chat, format_check: null, tex_chat: texChat, tex_fix: texFix, form_fill: texFix }, ledger });
     const cookie = await login(ctx.app);
     const texDoc = { kind: 'tex' as const, paragraphs: [{ index: 1, text: '몇일 뒤', char: {}, para: {}, src: { file: 'main.tex', line: 3, role: 'body' as const } }] };
     const compile = { diagnostics: [{ severity: 'error' as const, file: 'main.tex', line: 3, message: 'x' }], logExcerpt: '' };
@@ -392,13 +398,193 @@ describe('AI 제안(/api/ai/propose)', () => {
   });
 
   it('서식 점검(내 규칙)은 format_check 연결부로 간다', async () => {
-    const chat: AiProvider = { id: 'chat', demo: false, propose: vi.fn(async () => ({ reply: 'chat', proposals: [] })) };
-    const fmt: AiProvider = { id: 'fmt', demo: false, propose: vi.fn(async () => ({ reply: 'fmt', proposals: [] })) };
-    ctx = setup({}, { providers: { chat, format_check: fmt, tex_chat: null, tex_fix: null } });
+    const chat: AiProvider = { id: 'chat', demo: false, fill: noFill, propose: vi.fn(async () => ({ reply: 'chat', proposals: [] })) };
+    const fmt: AiProvider = { id: 'fmt', demo: false, fill: noFill, propose: vi.fn(async () => ({ reply: 'fmt', proposals: [] })) };
+    ctx = setup({}, { providers: { chat, format_check: fmt, tex_chat: null, tex_fix: null, form_fill: null } });
     const cookie = await login(ctx.app);
     const body = (await (await post(ctx.app, chatBody({ mode: 'format_check', instruction: '', criteria: 'rules', rulesText: '본문 11pt' }), cookie)).json()) as AiResponse;
     expect(body.reply).toBe('fmt');
     expect(chat.propose).not.toHaveBeenCalled();
+  });
+});
+
+describe('AI 로 양식 채우기(/api/ai/fill)', () => {
+  /** 자료에 넣는 표식. 로그·원장에 이 글이 남으면 안 된다. */
+  const SECRET = '비밀표식-자료글-7Q9Z';
+  const fillBody = (over: Partial<AiFillRequestInput> = {}): AiFillRequestInput => ({
+    fields: [
+      { id: 'f1', kind: 'empty', label: '기업 정보 · 기업명', current: '', guides: [] },
+      { id: 'f2', kind: 'empty', label: '연락처', current: '', guides: ['전화번호'] },
+    ],
+    materials: [{ id: 'm1', name: `${SECRET}.txt`, paragraphs: [`기업명: 주식회사 한빛 ${SECRET}`, '설립: 2019년'] }],
+    ...over,
+  });
+  const postFill = (app: App, body: unknown, cookie?: string) =>
+    app.request('/api/ai/fill', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  const used = (ctx: ReturnType<typeof setup>) => ctx.quota.used('dev:테스터', '2026-10-01');
+  const fillOnly = (fill: AiProvider['fill']): AiProvider => ({ id: 'x', demo: false, propose: async () => ({ reply: '', proposals: [] }), fill });
+  const withFill = (p: AiProvider | null, over: Partial<AppDeps> = {}) => setup({}, { providers: { chat: new MockProvider(), format_check: null, tex_chat: null, tex_fix: null, form_fill: p }, ...over });
+
+  it('로그인이 필요하다', async () => {
+    const ctx = setup();
+    const res = await postFill(ctx.app, fillBody());
+    expect(res.status).toBe(401);
+    expect((await errorOf(res)).code).toBe('unauthenticated');
+  });
+
+  it('데모 AI: 칸마다 넣을 글과 확인된 근거, 못 채운 칸을 돌려주고 횟수를 1회 쓴다', async () => {
+    const ctx = setup();
+    const cookie = await login(ctx.app);
+    const res = await postFill(ctx.app, fillBody(), cookie);
+    expect(res.status).toBe(200);
+    const body = AiFillResponseSchema.parse(await res.json());
+    expect(body.demo).toBe(true);
+    expect(body.fills).toEqual([{ field: 'f1', text: `주식회사 한빛 ${SECRET}`, evidence: [{ material: 'm1', paragraph: 0, quote: `기업명: 주식회사 한빛 ${SECRET}` }], checks: [] }]);
+    expect(body.blanks).toEqual([{ field: 'f2', reason: 'no_source', note: "자료에서 '연락처'에 해당하는 내용을 찾지 못했어요." }]);
+    expect(body.reply).toContain('1곳을 제안했고 1곳은 못 채웠어요');
+    expect(body.quota).toEqual({ limit: 3, used: 1, remaining: 2 });
+    expect(used(ctx)).toBe(1);
+  });
+
+  it('잘못된 요청은 400 이고 횟수를 쓰지 않는다: 본문, 형식, 겹친 id, 자료 id 모양, 글 없는 자료', async () => {
+    const ctx = setup();
+    const cookie = await login(ctx.app);
+    const field = { id: 'f1', kind: 'empty', label: '가', current: '', guides: [] };
+    const cases: unknown[] = [
+      '{not json',
+      { fields: [], materials: [] },
+      fillBody({ fields: [{ ...field, kind: 'check' as never }] }),
+      fillBody({ style: 'nope' as never }),
+      fillBody({ fields: [field, field] as never }),
+      fillBody({ materials: [{ id: 'm1', name: 'a', paragraphs: ['가'] }, { id: 'm1', name: 'b', paragraphs: ['나'] }] }),
+      fillBody({ materials: [{ id: 'm 1', name: 'a', paragraphs: ['가'] }] }),
+      fillBody({ materials: [{ id: 'm1', name: 'a', paragraphs: ['  ', ''] }] }),
+    ];
+    for (const b of cases) expect((await postFill(ctx.app, b, cookie)).status).toBe(400);
+    expect(used(ctx)).toBe(0);
+  });
+
+  it('자료가 너무 길면 413 이고 횟수를 쓰지 않는다(자료 글자 + 칸 이름·지금 글·작성요령 + notes)', async () => {
+    const ctx = setup();
+    const cookie = await login(ctx.app);
+    const big = fillBody({ materials: [{ id: 'm1', name: 'a', paragraphs: [...Array(5).fill('가'.repeat(20_000)), '나'.repeat(19_990)] }] });
+    // 자료 119,990자 + 칸 글자(라벨 "기업 정보 · 기업명" 11 + "연락처" 3, 작성요령 "전화번호" 4) = 120,008자
+    const res = await postFill(ctx.app, big, cookie);
+    expect(res.status).toBe(413);
+    const e = await errorOf(res);
+    expect(e.code).toBe('document_too_large');
+    expect(e.message).toContain('자료가 너무 길어요(120,008자)');
+    expect(used(ctx)).toBe(0);
+    // 딱 120,000자는 받고, notes 를 더하면 넘는다
+    const justUnder = fillBody({ materials: [{ id: 'm1', name: 'a', paragraphs: [...Array(5).fill('가'.repeat(20_000)), '가'.repeat(19_982)] }] });
+    expect((await postFill(ctx.app, justUnder, cookie)).status).toBe(200);
+    expect((await postFill(ctx.app, { ...justUnder, notes: ['한 글자 더'] }, cookie)).status).toBe(413);
+  });
+
+  it('요금제 글자 상한도 지킨다', async () => {
+    const plans = JSON.stringify({ default: 'free', plans: [{ id: 'free', name: '무료', limits: { aiRequestsPerDay: 3, aiRequestsPerMonth: null, aiMaxDocChars: 10, aiCostCapMicroUsdPerMonth: null } }] });
+    const base = setup();
+    const config = testConfig({ WEB_DIST: base.config.webDist, PLANS_CONFIG_PATH: '/srv/plans.json' }, { 'plans.json': plans });
+    const db = openDb(':memory:');
+    const quota = new QuotaStore(db);
+    const app = createApp({ ...base.deps, config, quota, accounts: new AccountStore(db), entitlements: new EntitlementStore(db, config) });
+    const res = await postFill(app, fillBody(), await login(app));
+    expect(res.status).toBe(413);
+    expect((await errorOf(res)).message).toContain('지금 요금제(무료)로는 한 번에 10자까지');
+    expect(quota.used('dev:테스터', '2026-10-01')).toBe(0);
+  });
+
+  it('AI 서비스가 실패하면 502 이고 횟수를 돌려준다. 거절은 422 이고 돌려주지 않는다', async () => {
+    let ctx = withFill(fillOnly(async () => { throw new ProviderFailedError('AI 서비스가 지금 혼잡해요.'); }));
+    let cookie = await login(ctx.app);
+    const res = await postFill(ctx.app, fillBody(), cookie);
+    expect(res.status).toBe(502);
+    expect(await errorOf(res)).toEqual({ code: 'ai_failed', message: 'AI 서비스가 지금 혼잡해요.' });
+    expect(used(ctx)).toBe(0);
+
+    ctx = withFill(fillOnly(async () => { throw new ProviderRefusedError(); }));
+    cookie = await login(ctx.app);
+    const refused = await postFill(ctx.app, fillBody(), cookie);
+    expect(refused.status).toBe(422);
+    expect((await errorOf(refused)).code).toBe('ai_refused');
+    expect(used(ctx)).toBe(1);
+  });
+
+  it('양식 채우기 연결부가 없는 서버는 503 이고 횟수를 쓰지 않는다', async () => {
+    const ctx = withFill(null);
+    const res = await postFill(ctx.app, fillBody(), await login(ctx.app));
+    expect(res.status).toBe(503);
+    expect(used(ctx)).toBe(0);
+  });
+
+  it('진행 중인 AI 요청(제안 포함)이 있으면 429 busy 이고 횟수를 쓰지 않는다', async () => {
+    let release: (r: FillResult) => void = () => undefined;
+    const ctx = withFill(fillOnly(() => new Promise<FillResult>((r) => (release = r))));
+    const cookie = await login(ctx.app);
+    const first = postFill(ctx.app, fillBody(), cookie);
+    await vi.waitFor(() => expect(used(ctx)).toBe(1));
+    const second = await postFill(ctx.app, fillBody(), cookie);
+    expect(second.status).toBe(429);
+    expect((await errorOf(second)).code).toBe('busy');
+    // 두 경로가 진행 중 표시를 함께 쓴다
+    expect((await post(ctx.app, chatBody(), cookie)).status).toBe(429);
+    expect(used(ctx)).toBe(1);
+    release({ reply: '', answers: [] });
+    expect((await first).status).toBe(200);
+    // 끝나면 다시 보낼 수 있다
+    const third = postFill(ctx.app, fillBody(), cookie);
+    await vi.waitFor(() => expect(used(ctx)).toBe(2));
+    release({ reply: '', answers: [] });
+    expect((await third).status).toBe(200);
+  });
+
+  it('근거가 자료에 없는 값은 fills 에 없고 unverified 로 나온다. 원장에는 채운 수와 버린 수만 남는다', async () => {
+    const ledgerDb = openDb(':memory:');
+    const ledger = new LedgerStore(ledgerDb);
+    const sloppy = fillOnly(async () => ({
+      reply: '',
+      answers: [
+        { field: 'f1', text: '주식회사 두빛', evidence: [{ material: 'm1', paragraph: 0, quote: '주식회사 두빛' }], note: null },
+        { field: 'f2', text: '02-123-4567', evidence: [], note: null },
+        { field: 'zz', text: '없는 칸', evidence: [{ material: 'm1', paragraph: 1, quote: '설립: 2019년' }], note: null },
+      ],
+    }));
+    const ctx = withFill(sloppy, { ledger });
+    const body = (await (await postFill(ctx.app, fillBody(), await login(ctx.app))).json()) as AiFillResponse;
+    expect(body.fills).toEqual([]);
+    expect(body.blanks.map((b) => [b.field, b.reason])).toEqual([
+      ['f1', 'unverified'],
+      ['f2', 'unverified'],
+    ]);
+    expect(body.reply).toContain('근거를 자료에서 확인하지 못한 값 2개는 넣지 않았어요');
+    expect(body.demo).toBe(false);
+    expect(ledgerDb.prepare('SELECT task, proposals, dropped, outcome FROM ai_events').get()).toMatchObject({ task: 'form_fill', proposals: 0, dropped: 3, outcome: 'ok' });
+  });
+
+  it('로그와 원장에 자료 글·칸 글·응답 글을 남기지 않는다(수만 남긴다)', async () => {
+    const db = openDb(':memory:');
+    const ledger = new LedgerStore(db);
+    const lines: string[] = [];
+    const log = (m: string, extra?: Record<string, unknown>) => lines.push(`${m} ${JSON.stringify(extra ?? {})}`);
+    const ok = setup({}, { ledger, log });
+    const cookie = await login(ok.app);
+    const body = fillBody({ notes: [`작성요령 ${SECRET}`], fields: [{ id: 'f1', kind: 'empty', label: `기업명`, current: SECRET, guides: [SECRET] }] });
+    expect((await postFill(ok.app, body, cookie)).status).toBe(200);
+    const failing = setup({}, { ledger, log, providers: { chat: null, format_check: null, tex_chat: null, tex_fix: null, form_fill: fillOnly(async () => { throw new ProviderFailedError('끊겼어요', new Error('모델 오류')); }) } });
+    expect((await postFill(failing.app, body, await login(failing.app))).status).toBe(502);
+    const done = lines.find((l) => l.startsWith('AI 양식 채우기 완료'));
+    expect(done).toBeDefined();
+    expect(JSON.parse(done?.slice('AI 양식 채우기 완료 '.length) ?? '{}')).toMatchObject({ task: 'form_fill', fields: 1, materials: 1, fills: 1, blanks: { no_source: 0, unverified: 0, missing: 0 }, dropped: 0 });
+    expect(lines.some((l) => l.startsWith('AI 요청 실패'))).toBe(true);
+    expect(lines.join('\n')).not.toContain(SECRET);
+    const rows = db.prepare('SELECT * FROM ai_events').all();
+    expect(rows).toHaveLength(2);
+    expect(JSON.stringify(rows)).not.toContain(SECRET);
+    expect(rows[0]).toMatchObject({ task: 'form_fill', model_requested: 'mock', proposals: 1, dropped: 0, outcome: 'ok' });
   });
 });
 
@@ -604,7 +790,7 @@ describe('요금제와 한도', () => {
       accounts: new AccountStore(db),
       entitlements: new EntitlementStore(db, config),
       audit: new AuditLog(db),
-      providers: { chat: new MockProvider(), format_check: new MockProvider(), tex_chat: new MockProvider(), tex_fix: new MockProvider() },
+      providers: { chat: new MockProvider(), format_check: new MockProvider(), tex_chat: new MockProvider(), tex_fix: new MockProvider(), form_fill: new MockProvider() },
       now: () => NOW,
       log: () => undefined,
       ...over,
@@ -701,11 +887,11 @@ describe('AI 사용량 원장 기록', () => {
 
   it('거절과 응답 뒤 실패도 사용량과 함께 남기고, 연결 실패는 원가를 비워 둔다', async () => {
     const ledger = new LedgerStore(openDb(':memory:'));
-    const refusing: AiProvider = { id: 'anthropic', demo: false, propose: async () => { throw new ProviderRefusedError(undefined, usage); } };
-    const cut: AiProvider = { id: 'anthropic', demo: false, propose: async () => { throw new ProviderFailedError('끊겼어요', undefined, usage); } };
-    const down: AiProvider = { id: 'anthropic', demo: false, propose: async () => { throw new ProviderFailedError('연결하지 못했어요'); } };
+    const refusing: AiProvider = { id: 'anthropic', demo: false, fill: noFill, propose: async () => { throw new ProviderRefusedError(undefined, usage); } };
+    const cut: AiProvider = { id: 'anthropic', demo: false, fill: noFill, propose: async () => { throw new ProviderFailedError('끊겼어요', undefined, usage); } };
+    const down: AiProvider = { id: 'anthropic', demo: false, fill: noFill, propose: async () => { throw new ProviderFailedError('연결하지 못했어요'); } };
     for (const p of [refusing, cut, down]) {
-      const { app } = setup({}, { ledger, providers: { chat: p, format_check: p, tex_chat: p, tex_fix: p } });
+      const { app } = setup({}, { ledger, providers: { chat: p, format_check: p, tex_chat: p, tex_fix: p, form_fill: p } });
       await post(app, chatBody(), await login(app));
     }
     // 4,000 + 2,000 마이크로달러씩 두 건

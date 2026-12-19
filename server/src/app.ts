@@ -4,10 +4,30 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { compress } from 'hono/compress';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { ACCOUNT_DELETE_CONFIRM, AgreeRequestSchema, POLICY_NAMES, POLICY_TITLES, type PolicyName, type PolicyResponse, type SiteInfo, AiRequestSchema, ERROR_CODES, isAiTarget, MAX_DOC_CHARS, taskOf, type AiResponse, type MeResponse, type Quota } from '@alldoc/shared';
+import {
+  ACCOUNT_DELETE_CONFIRM,
+  AgreeRequestSchema,
+  AiFillRequestSchema,
+  AiRequestSchema,
+  ERROR_CODES,
+  isAiTarget,
+  MAX_DOC_CHARS,
+  POLICY_NAMES,
+  POLICY_TITLES,
+  taskOf,
+  type AiFillResponse,
+  type AiResponse,
+  type AiTask,
+  type MeResponse,
+  type PolicyName,
+  type PolicyResponse,
+  type Quota,
+  type SiteInfo,
+} from '@alldoc/shared';
 import { toProposals } from './ai/convert';
+import { checkFills } from './ai/fillcheck';
 import type { Providers } from './ai/providers';
-import { ProviderFailedError, ProviderRefusedError, type ProviderUsage } from './ai/types';
+import { ProviderFailedError, ProviderRefusedError, type AiProvider, type ProviderUsage } from './ai/types';
 import { buildAuthUrl, loginWithCode } from './auth/google';
 import {
   newSessionToken,
@@ -57,6 +77,8 @@ export interface AppDeps {
 
 /** 요청 본문 최대 크기. 문서 글자 수 상한(MAX_DOC_CHARS)보다 넉넉하게 둔다(서식 정보 포함). */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** 양식 채우기 자료 id: 프롬프트에 [m1 #12] 처럼 그대로 넣으므로 영문·숫자만 받는다 */
+const MATERIAL_ID = /^[A-Za-z0-9_-]{1,10}$/;
 const AI_TIMEOUT_MS = 150_000;
 /** 정책 문서(md) 한 개의 최대 크기 */
 const MAX_POLICY_BYTES = 512 * 1024;
@@ -79,6 +101,19 @@ export const CONTENT_SECURITY_POLICY = [
   "form-action 'self'",
   "frame-ancestors 'self'",
 ].join('; ');
+
+/** AI 관문을 통과한 요청 하나. 원장 기록과 실패 처리를 두 경로(제안·양식 채우기)가 함께 쓴다. */
+interface AiSession {
+  provider: AiProvider;
+  signal: AbortSignal;
+  started: number;
+  record: (outcome: AiOutcome, usage: ProviderUsage | undefined, proposals?: number, dropped?: number) => number | null;
+  quotaNow: () => Quota | null;
+  /** 연결부 오류를 응답으로 바꾼다: 거절은 422(횟수 그대로), 그 밖은 횟수를 돌려주고 502(취소면 400). extra 는 로그에만(글 금지) */
+  failed: (e: unknown, extra: Record<string, unknown>) => Response;
+  /** 진행 중 표시를 지운다 */
+  close: () => void;
+}
 
 function fail(c: Context, status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 502 | 503, code: string, message: string) {
   return c.json({ error: { code, message } }, status);
@@ -314,9 +349,113 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ ok: true });
   });
 
-  // ---- AI 제안 ----
+  // ---- AI 요청 공통 관문 ----
   const inflight = new Set<string>();
 
+  /**
+   * AI 요청(제안·양식 채우기)이 함께 거치는 관문. 요청 형식 검사 뒤에 부른다. 순서:
+   * 전체 글자 상한 → 연결부 → 약관 동의 → 요금제 글자 상한 → 전체 하루 비용 차단기 → (사용자) 진행 중 확인 → 월 횟수 → 월 원가 상한 → 하루 횟수 차감.
+   * 통과하면 원장 기록·실패 처리·마무리를 담은 세션을 돌려준다. 끝나면 반드시 close() 를 부른다.
+   */
+  const openAiSession = (c: Context, opts: { user: SessionUser | null; task: AiTask; chars: number; noun: '문서' | '자료' }): Response | AiSession => {
+    const { user, task, chars, noun } = opts;
+    const n = (v: number) => v.toLocaleString('ko-KR');
+    if (chars > MAX_DOC_CHARS) {
+      return fail(c, 413, ERROR_CODES.tooLarge, `${noun}가 너무 길어요(${n(chars)}자). AI는 한 번에 ${n(MAX_DOC_CHARS)}자까지 볼 수 있어요.`);
+    }
+    const provider = providers[task];
+    if (!provider) return fail(c, 503, ERROR_CODES.aiUnavailable, '이 서버에는 AI가 연결되어 있지 않아요.');
+    if (user && needsAgreement(user.id)) return fail(c, 403, ERROR_CODES.agreementRequired, '이용약관에 동의한 뒤에 AI를 쓸 수 있어요.');
+
+    const day = dayKey(now(), config.timezone);
+    const ent = entitlements.resolve(user?.id ?? null, now().getTime());
+    const lim = ent.limits;
+    if (chars > lim.aiMaxDocChars) {
+      return fail(c, 413, ERROR_CODES.tooLarge, `${noun}가 너무 길어요(${n(chars)}자). 지금 요금제(${ent.planName})로는 한 번에 ${n(lim.aiMaxDocChars)}자까지 보낼 수 있어요.`);
+    }
+    if (config.aiDailyBudgetMicroUsd !== null && deps.ledger && deps.ledger.dayCost(day) >= config.aiDailyBudgetMicroUsd) {
+      log('AI 전체 하루 비용 상한에 닿아 요청을 멈춤', { day, budgetMicroUsd: config.aiDailyBudgetMicroUsd });
+      return fail(c, 503, ERROR_CODES.aiUnavailable, '오늘은 AI 사용량이 많아 잠시 멈췄어요. 내일 0시 뒤에 다시 시도해 주세요.');
+    }
+    if (user) {
+      if (inflight.has(user.id)) return fail(c, 429, ERROR_CODES.busy, '이전 AI 요청을 처리하는 중이에요. 끝난 뒤에 다시 시도해 주세요.');
+      const month = monthStart(day);
+      if (lim.aiRequestsPerMonth !== null && quota.usedBetween(user.id, month, day) >= lim.aiRequestsPerMonth) {
+        return fail(c, 429, ERROR_CODES.quotaExceeded, `이번 달 쓸 수 있는 AI 횟수(${lim.aiRequestsPerMonth}회)를 모두 사용했어요. 다음 달 1일에 다시 쓸 수 있어요.`);
+      }
+      if (lim.aiCostCapMicroUsdPerMonth !== null && deps.ledger && deps.ledger.userCost(user.id, month, day) >= lim.aiCostCapMicroUsdPerMonth) {
+        log('사용자 월 원가 상한에 닿음', { user: user.id, plan: ent.planId });
+        return fail(c, 429, ERROR_CODES.quotaExceeded, '이번 달 AI 사용량이 많아 다음 달 1일까지 AI를 쓸 수 없어요. 계속 써야 한다면 문의해 주세요.');
+      }
+      const r = quota.consume(user.id, day, lim.aiRequestsPerDay ?? Number.MAX_SAFE_INTEGER);
+      if (!r.ok) {
+        return fail(c, 429, ERROR_CODES.quotaExceeded, `오늘 쓸 수 있는 AI 횟수(${lim.aiRequestsPerDay}회)를 모두 사용했어요. 내일 0시(${config.timezone})에 다시 쓸 수 있어요.`);
+      }
+      inflight.add(user.id);
+    }
+
+    const started = Date.now();
+    /** 원장에 한 줄 남긴다. 원장 기록이 실패해도 사용자 응답은 막지 않는다. 원가(마이크로달러)를 돌려준다. */
+    const record = (outcome: AiOutcome, usage: ProviderUsage | undefined, proposals = 0, dropped = 0): number | null => {
+      if (!deps.ledger) return null;
+      try {
+        return deps.ledger.recordAi({
+          at: now().getTime(),
+          day,
+          userId: user?.id ?? null,
+          planId: ent.planId,
+          task,
+          provider: provider.id,
+          modelRequested: usage?.modelRequested ?? (provider.demo ? 'mock' : config.ai[task].model),
+          usage,
+          docChars: chars,
+          proposals,
+          dropped,
+          ms: Date.now() - started,
+          outcome,
+        });
+      } catch (err) {
+        log('AI 원장 기록 실패', { error: err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 500) : String(err).slice(0, 500) });
+        return null;
+      }
+    };
+    const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(AI_TIMEOUT_MS)]);
+    return {
+      provider,
+      signal,
+      started,
+      record,
+      quotaNow: () => (user && lim.aiRequestsPerDay !== null ? quotaOf(quota.used(user.id, day), lim.aiRequestsPerDay) : null),
+      failed: (e: unknown, extra: Record<string, unknown>) => {
+        if (e instanceof ProviderRefusedError) {
+          // 모델이 답을 거절했다: 요청은 처리되었으므로 사용 횟수는 돌려주지 않는다. 거절도 과금될 수 있어 원장에 남긴다.
+          const cost = record('refused', e.usage);
+          log('AI 거절', { ...extra, provider: provider.id, costMicroUsd: cost });
+          return fail(c, 422, ERROR_CODES.aiRefused, e.message);
+        }
+        if (user) quota.refund(user.id, day);
+        record(signal.aborted ? 'aborted' : 'failed', e instanceof ProviderFailedError ? e.usage : undefined);
+        const cause = e instanceof ProviderFailedError ? e.cause : e;
+        log('AI 요청 실패', { ...extra, provider: provider.id, ms: Date.now() - started, error: cause instanceof Error ? `${cause.name}: ${cause.message}`.slice(0, 500) : String(cause).slice(0, 500) });
+        if (c.req.raw.signal.aborted) return fail(c, 400, ERROR_CODES.badRequest, '요청이 취소되었어요.');
+        return fail(c, 502, ERROR_CODES.aiFailed, e instanceof ProviderFailedError ? e.message : 'AI 요청을 처리하지 못했어요. 잠시 뒤에 다시 시도해 주세요.');
+      },
+      close: () => {
+        if (user) inflight.delete(user.id);
+      },
+    };
+  };
+
+  /** 본문을 JSON 으로 읽는다. 읽지 못하면 undefined */
+  const readJson = async (c: Context): Promise<unknown> => {
+    try {
+      return await c.req.json();
+    } catch {
+      return undefined;
+    }
+  };
+
+  // ---- AI 제안 ----
   app.post(
     '/api/ai/propose',
     bodyLimit({
@@ -327,12 +466,8 @@ export function createApp(deps: AppDeps): Hono {
       const user = userOf(c);
       if (config.authMode !== 'none' && !user) return fail(c, 401, ERROR_CODES.unauthenticated, '로그인이 필요해요.');
 
-      let body: unknown;
-      try {
-        body = await c.req.json();
-      } catch {
-        return fail(c, 400, ERROR_CODES.badRequest, '요청을 읽지 못했어요.');
-      }
+      const body = await readJson(c);
+      if (body === undefined) return fail(c, 400, ERROR_CODES.badRequest, '요청을 읽지 못했어요.');
       const parsed = AiRequestSchema.safeParse(body);
       if (!parsed.success) return fail(c, 400, ERROR_CODES.badRequest, '요청 형식이 올바르지 않아요.');
       const req = parsed.data;
@@ -347,98 +482,75 @@ export function createApp(deps: AppDeps): Hono {
         return fail(c, 400, ERROR_CODES.badRequest, '점검할 규칙을 적어 주세요.');
       }
       const chars = req.document.paragraphs.reduce((n, p) => n + p.text.length, 0);
-      if (chars > MAX_DOC_CHARS) {
-        return fail(c, 413, ERROR_CODES.tooLarge, `문서가 너무 길어요(${chars.toLocaleString('ko-KR')}자). AI는 한 번에 ${MAX_DOC_CHARS.toLocaleString('ko-KR')}자까지 볼 수 있어요.`);
-      }
 
-      const provider = providers[task];
-      if (!provider) return fail(c, 503, ERROR_CODES.aiUnavailable, '이 서버에는 AI가 연결되어 있지 않아요.');
-      if (user && needsAgreement(user.id)) return fail(c, 403, ERROR_CODES.agreementRequired, '이용약관에 동의한 뒤에 AI를 쓸 수 있어요.');
-
-      // 요금제 → 글자 상한 → 전체 하루 비용 차단기 → (사용자) 진행 중 확인 → 월 횟수 → 월 원가 상한 → 하루 횟수 차감
-      const day = dayKey(now(), config.timezone);
-      const ent = entitlements.resolve(user?.id ?? null, now().getTime());
-      const lim = ent.limits;
-      if (chars > lim.aiMaxDocChars) {
-        return fail(c, 413, ERROR_CODES.tooLarge, `문서가 너무 길어요(${chars.toLocaleString('ko-KR')}자). 지금 요금제(${ent.planName})로는 한 번에 ${lim.aiMaxDocChars.toLocaleString('ko-KR')}자까지 보낼 수 있어요.`);
-      }
-      if (config.aiDailyBudgetMicroUsd !== null && deps.ledger && deps.ledger.dayCost(day) >= config.aiDailyBudgetMicroUsd) {
-        log('AI 전체 하루 비용 상한에 닿아 요청을 멈춤', { day, budgetMicroUsd: config.aiDailyBudgetMicroUsd });
-        return fail(c, 503, ERROR_CODES.aiUnavailable, '오늘은 AI 사용량이 많아 잠시 멈췄어요. 내일 0시 뒤에 다시 시도해 주세요.');
-      }
-      if (user) {
-        if (inflight.has(user.id)) return fail(c, 429, ERROR_CODES.busy, '이전 AI 요청을 처리하는 중이에요. 끝난 뒤에 다시 시도해 주세요.');
-        const month = monthStart(day);
-        if (lim.aiRequestsPerMonth !== null && quota.usedBetween(user.id, month, day) >= lim.aiRequestsPerMonth) {
-          return fail(c, 429, ERROR_CODES.quotaExceeded, `이번 달 쓸 수 있는 AI 횟수(${lim.aiRequestsPerMonth}회)를 모두 사용했어요. 다음 달 1일에 다시 쓸 수 있어요.`);
-        }
-        if (lim.aiCostCapMicroUsdPerMonth !== null && deps.ledger && deps.ledger.userCost(user.id, month, day) >= lim.aiCostCapMicroUsdPerMonth) {
-          log('사용자 월 원가 상한에 닿음', { user: user.id, plan: ent.planId });
-          return fail(c, 429, ERROR_CODES.quotaExceeded, '이번 달 AI 사용량이 많아 다음 달 1일까지 AI를 쓸 수 없어요. 계속 써야 한다면 문의해 주세요.');
-        }
-        const r = quota.consume(user.id, day, lim.aiRequestsPerDay ?? Number.MAX_SAFE_INTEGER);
-        if (!r.ok) {
-          return fail(c, 429, ERROR_CODES.quotaExceeded, `오늘 쓸 수 있는 AI 횟수(${lim.aiRequestsPerDay}회)를 모두 사용했어요. 내일 0시(${config.timezone})에 다시 쓸 수 있어요.`);
-        }
-        inflight.add(user.id);
-      }
-      const quotaNow = (): Quota | null => (user && lim.aiRequestsPerDay !== null ? quotaOf(quota.used(user.id, day), lim.aiRequestsPerDay) : null);
-
-      const started = Date.now();
-      /** 원장에 한 줄 남긴다. 원장 기록이 실패해도 사용자 응답은 막지 않는다. 원가(마이크로달러)를 돌려준다. */
-      const record = (outcome: AiOutcome, usage: ProviderUsage | undefined, proposals = 0, dropped = 0): number | null => {
-        if (!deps.ledger) return null;
-        try {
-          return deps.ledger.recordAi({
-            at: now().getTime(),
-            day,
-            userId: user?.id ?? null,
-            planId: ent.planId,
-            task,
-            provider: provider.id,
-            modelRequested: usage?.modelRequested ?? (provider.demo ? 'mock' : config.ai[task].model),
-            usage,
-            docChars: chars,
-            proposals,
-            dropped,
-            ms: Date.now() - started,
-            outcome,
-          });
-        } catch (err) {
-          log('AI 원장 기록 실패', { error: err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 500) : String(err).slice(0, 500) });
-          return null;
-        }
-      };
-      const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(AI_TIMEOUT_MS)]);
+      const s = openAiSession(c, { user, task, chars, noun: '문서' });
+      if (s instanceof Response) return s;
       try {
-        const result = await provider.propose({ request: req, signal });
+        const result = await s.provider.propose({ request: req, signal: s.signal });
         const { proposals, dropped, rejected } = toProposals(result.proposals, req.document, undefined, req.document.kind === 'tex' ? { task, instruction: req.instruction, compile: req.compile } : null);
         let reply = result.reply.trim() || (proposals.length > 0 ? `제안 ${proposals.length}개를 만들었어요.` : '고칠 곳을 찾지 못했어요.');
         if (dropped > 0) reply += `\n(문서와 맞지 않는 제안 ${dropped}개는 제외했어요.)`;
-        const cost = record('ok', result.usage, proposals.length, dropped);
-        log('AI 요청 완료', { mode: req.mode, task, provider: provider.id, ...(rejected.length > 0 ? { texRulesRejected: rejected } : {}), model: result.usage?.modelServed, chars, proposals: proposals.length, dropped, costMicroUsd: cost, ms: Date.now() - started });
+        const cost = s.record('ok', result.usage, proposals.length, dropped);
+        log('AI 요청 완료', { mode: req.mode, task, provider: s.provider.id, ...(rejected.length > 0 ? { texRulesRejected: rejected } : {}), model: result.usage?.modelServed, chars, proposals: proposals.length, dropped, costMicroUsd: cost, ms: Date.now() - s.started });
         const out: AiResponse = {
           reply,
           proposals,
-          demo: provider.demo,
-          quota: quotaNow(),
+          demo: s.provider.demo,
+          quota: s.quotaNow(),
         };
         return c.json(out);
       } catch (e) {
-        if (e instanceof ProviderRefusedError) {
-          // 모델이 답을 거절했다: 요청은 처리되었으므로 사용 횟수는 돌려주지 않는다. 거절도 과금될 수 있어 원장에 남긴다.
-          const cost = record('refused', e.usage);
-          log('AI 거절', { mode: req.mode, provider: provider.id, costMicroUsd: cost });
-          return fail(c, 422, ERROR_CODES.aiRefused, e.message);
-        }
-        if (user) quota.refund(user.id, day);
-        record(signal.aborted ? 'aborted' : 'failed', e instanceof ProviderFailedError ? e.usage : undefined);
-        const cause = e instanceof ProviderFailedError ? e.cause : e;
-        log('AI 요청 실패', { mode: req.mode, provider: provider.id, ms: Date.now() - started, error: cause instanceof Error ? `${cause.name}: ${cause.message}`.slice(0, 500) : String(cause).slice(0, 500) });
-        if (c.req.raw.signal.aborted) return fail(c, 400, ERROR_CODES.badRequest, '요청이 취소되었어요.');
-        return fail(c, 502, ERROR_CODES.aiFailed, e instanceof ProviderFailedError ? e.message : 'AI 요청을 처리하지 못했어요. 잠시 뒤에 다시 시도해 주세요.');
+        return s.failed(e, { mode: req.mode });
       } finally {
-        if (user) inflight.delete(user.id);
+        s.close();
+      }
+    },
+  );
+
+  // ---- AI 로 양식 채우기 ----
+  // 자료는 이 요청을 처리하는 동안만 쓰고 보관하지 않는다. 로그·원장에는 글을 남기지 않고 수(칸·자료·글자·결과)만 남긴다.
+  app.post(
+    '/api/ai/fill',
+    bodyLimit({
+      maxSize: MAX_BODY_BYTES,
+      onError: (c) => fail(c, 413, ERROR_CODES.tooLarge, '자료가 너무 커서 AI에 보낼 수 없어요. 자료를 나누어 시도해 주세요.'),
+    }),
+    async (c) => {
+      const user = userOf(c);
+      if (config.authMode !== 'none' && !user) return fail(c, 401, ERROR_CODES.unauthenticated, '로그인이 필요해요.');
+
+      const body = await readJson(c);
+      if (body === undefined) return fail(c, 400, ERROR_CODES.badRequest, '요청을 읽지 못했어요.');
+      const parsed = AiFillRequestSchema.safeParse(body);
+      if (!parsed.success) return fail(c, 400, ERROR_CODES.badRequest, '요청 형식이 올바르지 않아요.');
+      const req = parsed.data;
+      if (new Set(req.fields.map((f) => f.id)).size !== req.fields.length) return fail(c, 400, ERROR_CODES.badRequest, '채울 곳의 id 가 겹쳐요.');
+      if (new Set(req.materials.map((m) => m.id)).size !== req.materials.length) return fail(c, 400, ERROR_CODES.badRequest, '자료의 id 가 겹쳐요.');
+      if (req.materials.some((m) => !MATERIAL_ID.test(m.id))) return fail(c, 400, ERROR_CODES.badRequest, '자료의 id 는 영문·숫자로 적어 주세요(예: m1).');
+      if (req.materials.every((m) => m.paragraphs.every((p) => p.trim() === ''))) return fail(c, 400, ERROR_CODES.badRequest, '근거 자료에 글이 없어요. 자료를 넣고 다시 시도해 주세요.');
+
+      const materialChars = req.materials.reduce((n, m) => n + m.paragraphs.reduce((k, p) => k + p.length, 0), 0);
+      const formChars =
+        req.fields.reduce((n, f) => n + f.label.length + f.current.length + f.guides.reduce((k, g) => k + g.length, 0), 0) + (req.notes ?? []).reduce((n, t) => n + t.length, 0);
+      const chars = materialChars + formChars;
+
+      const task = 'form_fill' as const;
+      const s = openAiSession(c, { user, task, chars, noun: '자료' });
+      if (s instanceof Response) return s;
+      const counts = { fields: req.fields.length, materials: req.materials.length, chars };
+      try {
+        const result = await s.provider.fill({ request: req, signal: s.signal });
+        const { fills, blanks, dropped, blankCounts } = checkFills(result.answers, req);
+        let reply = result.reply.trim() || (fills.length > 0 ? `${fills.length}곳을 제안했고 ${blanks.length}곳은 못 채웠어요.` : '자료에서 채울 내용을 찾지 못했어요.');
+        if (blankCounts.unverified > 0) reply += `\n(근거를 자료에서 확인하지 못한 값 ${blankCounts.unverified}개는 넣지 않았어요.)`;
+        const cost = s.record('ok', result.usage, fills.length, dropped);
+        log('AI 양식 채우기 완료', { task, provider: s.provider.id, model: result.usage?.modelServed, ...counts, fills: fills.length, blanks: blankCounts, dropped, costMicroUsd: cost, ms: Date.now() - s.started });
+        const out: AiFillResponse = { reply, fills, blanks, demo: s.provider.demo, quota: s.quotaNow() };
+        return c.json(out);
+      } catch (e) {
+        return s.failed(e, { task, ...counts });
+      } finally {
+        s.close();
       }
     },
   );

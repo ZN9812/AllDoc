@@ -11,7 +11,28 @@ export interface FillDraft {
   removeGuide: boolean;
   /** 고르는 칸에서 손댄 보기(보기 번호 -> 표시나 글. 빈 글이면 표시를 지움) */
   choices?: ChoiceValues;
+  /** AI 가 제안한 글이면 그 제안(W3). 사용자가 글을 고쳐도 남고, 글을 다 지우면 없어진다. 다시 분석해도 글과 함께 옮겨지고 넣은 기록에도 남는다. */
+  ai?: AiSuggestion;
 }
+
+/** AI 가 한 칸에 낸 제안: 원문, 근거, 사람이 확인할 것 */
+export interface AiSuggestion {
+  /** AI 가 준 원문(사용자가 고쳤는지 비교하는 기준) */
+  text: string;
+  evidence: AiEvidence[];
+  /** 사람이 확인해야 할 까닭(서버가 붙인다) */
+  checks: string[];
+}
+
+/** 근거: 자료 이름, 그 자료의 몇 번째 문단(0부터)에서 따온 글 */
+export interface AiEvidence {
+  materialName: string;
+  paragraph: number;
+  quote: string;
+}
+
+/** AI 제안을 사용자가 고쳤는가 */
+export const aiEdited = (ai: AiSuggestion, text: string): boolean => normalizeFillText(text) !== normalizeFillText(ai.text);
 
 /** 다시 분석한 뒤 같은 칸을 하나로 정하지 못해 자리를 잃은 글 */
 export interface OrphanDraft {
@@ -109,7 +130,7 @@ export function carryDrafts(oldFields: readonly FormField[], drafts: Readonly<Re
       orphans.push(newOrphan(f, d.text));
       continue;
     }
-    out[target.id] = { text: d.text, removeGuide: d.removeGuide && cellGuidesOf(target).length > 0, ...(d.choices ? { choices: d.choices } : {}) };
+    out[target.id] = { text: d.text, removeGuide: d.removeGuide && cellGuidesOf(target).length > 0, ...(d.choices ? { choices: d.choices } : {}), ...(d.ai ? { ai: d.ai } : {}) };
   }
   return { drafts: out, orphans };
 }

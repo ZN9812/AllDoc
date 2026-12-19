@@ -1,9 +1,23 @@
-import type { AiRequest } from '@alldoc/shared';
-import type { RawProposal } from './schema';
+import type { AiFillRequest, AiRequest } from '@alldoc/shared';
+import type { RawFillAnswer, RawProposal } from './schema';
 
 export interface ProposeInput {
   request: AiRequest;
   signal?: AbortSignal;
+}
+
+/** 양식 채우기 요청. 자료(materials)는 이 호출 동안만 쓰고 어디에도 남기지 않는다. */
+export interface FillInput {
+  request: AiFillRequest;
+  signal?: AbortSignal;
+}
+
+/** 양식 채우기에서 연결부가 돌려주는 값. 아직 검증 전이다(서버가 fillcheck 로 근거를 자료와 대조한다). */
+export interface FillResult {
+  reply: string;
+  /** 칸마다 넣을 글과 근거, 또는 못 채운 까닭 */
+  answers: RawFillAnswer[];
+  usage?: ProviderUsage;
 }
 
 /** AI 서비스가 한 번의 시도(대체 모델이 받은 시도 포함)에 쓴 토큰. 원가는 시도마다 그 모델의 단가로 계산한다. */
@@ -45,6 +59,8 @@ export interface AiProvider {
   /** 실제 AI 가 아닌 예시 응답이면 true(화면에 "데모" 안내를 띄운다) */
   readonly demo: boolean;
   propose(input: ProposeInput): Promise<ProviderResult>;
+  /** AI 로 양식 채우기(작업 form_fill) */
+  fill(input: FillInput): Promise<FillResult>;
 }
 
 /** 모델이 정책상 답하기를 거절했다. 요청은 처리됐으므로 사용 횟수는 돌려주지 않는다. */

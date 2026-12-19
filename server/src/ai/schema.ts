@@ -36,3 +36,34 @@ export const AiOutputSchema = z.object({
   proposals: z.array(RawProposalSchema),
 });
 export type AiOutput = z.infer<typeof AiOutputSchema>;
+
+/**
+ * 양식 채우기(form_fill)의 출력 모양. 채운 칸과 못 채운 칸을 한 배열로 받는다(합집합을 피한다).
+ * 채웠으면 text 와 evidence, 못 채웠으면 text 를 null 로 두고 note 에 까닭을 적는다.
+ * 서버가 이것을 요청·자료와 대조해(fillcheck.ts) shared 의 FillSuggestion·FillBlank 로 바꾼다.
+ */
+export const RawFillEvidenceSchema = z.object({
+  /** 자료 id("m1") */
+  material: z.string(),
+  /** 자료 안의 문단 번호(0부터) */
+  paragraph: z.number().int(),
+  /** 그 문단에서 글자 그대로 따온 글 */
+  quote: z.string(),
+});
+export type RawFillEvidence = z.infer<typeof RawFillEvidenceSchema>;
+
+export const RawFillAnswerSchema = z.object({
+  /** 채울 곳 id */
+  field: z.string(),
+  text: z.string().nullable(),
+  evidence: z.array(RawFillEvidenceSchema),
+  /** 못 채운 까닭 */
+  note: z.string().nullable(),
+});
+export type RawFillAnswer = z.infer<typeof RawFillAnswerSchema>;
+
+export const AiFillOutputSchema = z.object({
+  reply: z.string(),
+  answers: z.array(RawFillAnswerSchema),
+});
+export type AiFillOutput = z.infer<typeof AiFillOutputSchema>;

@@ -1,11 +1,14 @@
 // 서버(/api)와 대화하는 부분. AI 키는 서버에만 있고, 브라우저는 우리 서버에만 요청한다.
 import {
   ACCOUNT_DELETE_CONFIRM,
+  AiFillResponseSchema,
   AiResponseSchema,
   ErrorResponseSchema,
   MeResponseSchema,
   PolicyResponseSchema,
   SiteInfoSchema,
+  type AiFillRequestInput,
+  type AiFillResponse,
   type AiRequest,
   type PolicyName,
   type PolicyResponse,
@@ -69,6 +72,15 @@ export function postPropose(body: AiRequest, signal?: AbortSignal): Promise<AiRe
     '/api/ai/propose',
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal },
     AiResponseSchema,
+  );
+}
+
+/** 양식 채우기(W3): 자료와 채울 곳을 보내고 칸마다 넣을 글과 근거(또는 못 채움)를 받는다 */
+export function postFill(body: AiFillRequestInput, signal?: AbortSignal): Promise<AiFillResponse> {
+  return request(
+    '/api/ai/fill',
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal },
+    AiFillResponseSchema,
   );
 }
 
