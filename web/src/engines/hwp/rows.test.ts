@@ -292,12 +292,31 @@ describe('표의 행 추가: 기준 행의 모양을 따른다', () => {
     });
   }
 
+  it('위에서 내려와 기준 행에서 끝나는, 가로로도 합친 칸은 새 행까지 늘고 높이는 그대로이며, 지우면 처음과 같다', () => {
+    // 코어 0.9.2 는 이 칸 아래 새 행에 같은 colSpan 의 칸 하나를 만든다(0.8.6 은 낱칸 둘). 어느 쪽이든 합쳐서 한 칸으로 늘린다.
+    const { doc, model } = openTable(tall, { merges: [[1, 0, 2, 1]] });
+    const view0 = tableView(doc);
+    expect([at(view0, 1, 0).rowSpan, at(view0, 1, 0).colSpan]).toEqual([2, 2]);
+    const r = added(model.addRow({ table: 1, row: 3 }));
+    const view = tableView(doc);
+    expect([at(view, 1, 0).rowSpan, at(view, 1, 0).colSpan]).toEqual([3, 2]);
+    expect(at(view, 1, 0).props).toEqual(at(view0, 1, 0).props);
+    expect(at(view, 1, 0).texts).toEqual(at(view0, 1, 0).texts);
+    expect(view.filter((c) => c.row === 3).map((c) => [c.col, c.colSpan])).toEqual([[2, 1]]);
+    expect(r.paragraphs).toHaveLength(1);
+    expectConsistent(model, doc);
+    undone(model.undoRow(r.undo));
+    expect(tableView(doc)).toEqual(view0);
+    expectConsistent(model, doc);
+  });
+
   it('기준 행을 지나가는 세로 병합 칸은 한 행 늘고, 지우면 처음과 같다', () => {
     const { doc, model } = openTable(tall, { merges: [[1, 0, 3, 0]] });
     const view0 = tableView(doc);
     const r = added(model.addRow({ table: 1, row: 3 }));
     const view = tableView(doc);
     expect(at(view, 1, 0).rowSpan).toBe(4);
+    expect(at(view, 1, 0).props).toEqual(at(view0, 1, 0).props);
     expect(view.filter((c) => c.row === 3).map((c) => c.col)).toEqual([1, 2]);
     expectConsistent(model, doc);
     undone(model.undoRow(r.undo));
@@ -310,6 +329,7 @@ describe('표의 행 추가: 기준 행의 모양을 따른다', () => {
     const r = added(model.addRow({ table: 1, row: 2 }));
     const view = tableView(doc);
     expect(at(view, 1, 0).rowSpan).toBe(3);
+    expect(at(view, 1, 0).props).toEqual(at(view0, 1, 0).props);
     expect(view.filter((c) => c.row === 2).map((c) => c.col)).toEqual([1, 2]);
     expect(at(view, 3, 1).texts).toEqual(['보조원']);
     expectConsistent(model, doc);

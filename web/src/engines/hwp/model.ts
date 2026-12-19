@@ -293,6 +293,44 @@ const parseCoreJson = (raw: string): unknown => JSON.parse(raw.replace(/[\u0000-
 /** 표 칸·글상자·캡션 안 문단 칸인가(코어의 칸 함수로 읽고 고친다) */
 const isPathSlot = (slot: Slot): slot is PathSlot => slot.kind === 'cell' || slot.kind === 'box' || slot.kind === 'caption';
 
+/** 문단에 든 누름틀 하나의 글자 범위(코어 글자 위치. 빈 누름틀은 start 와 end 가 같다) */
+interface FieldRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * 글 바꾸기에서 새 글을 어디에 넣을지.
+ * - core: 예전 방식 그대로(본문은 코어의 글 바꾸기, 표 칸·글상자·캡션은 옛 글 바로 뒤에 넣고 옛 글을 지운다).
+ * - after: 옛 글 바로 뒤에 넣고 옛 글을 지운다. inner: 옛 글의 첫 글자 바로 뒤에 넣고 나머지와 첫 글자를 지운다. before: 옛 글 바로 앞에 넣고 옛 글을 지운다.
+ */
+type ReplaceWay = 'core' | 'after' | 'inner' | 'before';
+
+/**
+ * 누름틀에 바로 붙은 글을 바꿀 때 새 글이 누름틀 값으로 들어가지 않을 방법을 고른다. 없으면 null(바꾸지 않는다).
+ * 코어(0.8.6·0.9.2 에서 실험으로 확인)는 빈 누름틀의 자리에 글을 넣으면 그 글을 누름틀 값으로 넣는다. 그래서 누름틀 바로 앞의 글을 바꿀 때
+ * 새 글을 옛 글 뒤(= 누름틀 자리)에 넣으면 안내문이 사라지고 누름틀 값이 바뀐다. 본문의 코어 글 바꾸기도 옛 글을 지운 자리에 넣어서 같다.
+ * 누름틀 값 안의 글이나 누름틀에 걸친 글을 바꾸는 경우는 예전 방식 그대로 둔다(값을 고치려는 변경이다).
+ */
+export function planReplace(start: number, length: number, added: number, fields: readonly FieldRange[]): ReplaceWay | null {
+  const end = start + length;
+  if (added === 0 || fields.length === 0) return 'core';
+  if (fields.some((f) => f.start < end && start < f.end)) return 'core';
+  const atEnd = fields.some((f) => f.start === end); // 바꿀 글 바로 뒤에서 시작하는 누름틀
+  const atStart = fields.some((f) => f.end === start); // 바꿀 글 바로 앞에서 끝나는 누름틀
+  if (!atEnd && !atStart) return 'core';
+  if (!atEnd) return 'after';
+  if (length >= 2) return 'inner';
+  if (length === 1 && !atStart) return 'before';
+  return null;
+}
+
+/** 글을 바꾼 뒤의 누름틀 범위(바꾼 글 뒤의 누름틀은 길이 차이만큼 밀린다. 걸친 누름틀은 planReplace 가 'core' 로 보내므로 여기서는 다루지 않는다) */
+function shiftFields(fields: readonly FieldRange[], start: number, length: number, added: number): FieldRange[] {
+  const end = start + length;
+  return fields.map((f) => (f.start >= end ? { start: f.start + added - length, end: f.end + added - length } : f));
+}
+
 /** 코어가 표 캡션을 가리키는 칸 번호(TABLE_CAPTION_CELL_SENTINEL) */
 const TABLE_CAPTION_CELL = 65534;
 
@@ -307,7 +345,8 @@ export const CAPTION_NUMBER_MARK = '№';
  * 번호 자리 글자는 그 492개에서 모두 일반 공백(U+0020)이었다. 사람이 친 특수 공백(예: 숫자 폭 공백 U+2007)은 번호 자리가 아니므로 그 글자면 번호가 없다고 본다
  * (실제 예제 문서에 "Fig." + 공백 + U+2007 + "1." 꼴의 손으로 쓴 캡션이 있다).
  * 번호 없는 캡션에서 일반 공백을 연달아 쓴 곳이 번호 자리로 보일 수 있고(그 자리를 건드리는 변경이 거절될 뿐이다),
- * 코어가 새 캡션에 넣는 "그림  "처럼 번호 자리가 덩어리의 첫 글자일 때는 한 글자 어긋나지만, 덩어리 전체를 건드리지 않으므로 번호는 지켜진다.
+ * 번호 자리가 덩어리의 첫 글자인 글(코어 0.8.6 이 새 캡션에 넣던 "그림" + 번호 자리 + 공백)에서는 한 글자 어긋나지만, 덩어리 전체를 건드리지 않으므로 번호는 지켜진다.
+ * (코어 0.9.2 는 새 캡션에 "그림 " + 번호 자리를 넣어서 어림이 맞는다. 두 코어를 불러 내보낸 XML 로 확인했다.)
  * 반환: 번호 자리 글자의 위치(at)와 그것이 든 첫 공백 덩어리의 [from, to) (자바스크립트 문자열 위치. 공백은 모두 한 칸이라 코어의 글자 위치와 같다). 번호가 없어 보이면 null.
  */
 export function captionNumberZone(raw: string): { at: number; from: number; to: number } | null {
@@ -353,7 +392,8 @@ export interface CellFocus {
   /**
    * 캡션의 번호 때문에 고칠 글의 자리를 정확히 짚지 못해서, 선택하지 않고 번호 앞에 캐럿만 둔다(captionNumberZone 참고).
    * 코어는 캡션의 자동 번호를 글 속에 글자로 끼워 그려서, 편집기가 쓰는 글자 위치는 번호 뒤에서 번호의 글자 수(1 이상, 알 수 없다)만큼 어긋난다
-   * (실제 편집기에서 확인했다: 번호 뒤의 글을 선택하면 한 글자 앞으로 밀려서 엉뚱한 글이 선택된다).
+   * (코어 0.8.6 의 실제 편집기에서 확인했다: 번호 뒤의 글을 선택하면 한 글자 앞으로 밀려서 엉뚱한 글이 선택된다).
+   * 코어 0.9.2 를 Node 에서 불러 보면 번호 뒤의 캐럿 위치가 더는 어긋나지 않았지만 편집기 화면으로는 확인하지 않아서 이 동작을 그대로 둔다(docs/CAPTION.md).
    */
   approximate?: boolean;
 }
@@ -440,6 +480,8 @@ export class HwpModel {
   /** 문단 칸을 만들며 적어 둔 표와 그 밖의 개체(양식 분석용. summarize 는 쓰지 않는다) */
   private tableRecords: TableRecord[] = [];
   private objectRecords: ObjectRecord[] = [];
+  /** 문서에 누름틀이 하나도 없음을 확인했는가(글 바꾸기 때마다 누름틀 목록을 묻지 않으려고 기억한다) */
+  private noFields = false;
   /** 구역별로 본문 문단에 컨트롤이 들었는지(양식 채우기가 자리를 확인하는 데 쓴다. FillHost.bodyControls) */
   private bodyControlMemo = new Map<number, boolean[]>();
 
@@ -672,7 +714,12 @@ export class HwpModel {
         }
         return;
       }
-      if (label !== '[도형]') return;
+      if (label !== '[도형]') {
+        // 표·도형·그림이 아닌데 문단을 가진 컨트롤(숨은 설명 등). 코어 0.9.2 는 이런 컨트롤에도 문단 수를 돌려준다(0.8.6 은 오류를 냈다).
+        // 글상자가 아니므로 그 글은 읽지 않고, 문단에 든 개체로만 적는다(양식 분석이 개체가 든 칸을 빈 칸으로 보지 않게).
+        objectRecords.push({ owner, sec, host, paragraphPath, control: j, picture: false });
+        return;
+      }
       const number = ++boxes;
       if (paragraphPath.length === 0) bodyBoxes++;
       for (let q = 0; q < Math.min(count, MAX_AREA_PARAGRAPHS) && out.length < MAX_SLOTS; q++) {
@@ -1059,21 +1106,86 @@ export class HwpModel {
    * 새 글을 옛 글의 첫 글자 바로 뒤에 넣어 그 글자의 서식을 그대로 이어받게 한 뒤 옛 글(첫 글자와 나머지)을 지운다.
    */
   private replaceRange(slot: Slot, start: number, length: number, replacement: string): boolean {
-    if (slot.kind === 'body') return ok(this.doc.replaceText(slot.sec, slot.para, start, length, replacement));
     if (slot.kind === 'hf' || slot.kind === 'note') return this.replaceInArea(slot, start, length, replacement);
 
     const added = codePointLength(replacement);
-    const shapeBefore = length > 0 && added > 0 ? this.charProps(slot, start)?.charShapeId : undefined;
-    if (added > 0 && !this.cellInsert(slot, start + length, replacement)) return false;
-    if (length > 0 && !this.cellDelete(slot, start, length)) {
-      // 새 글은 이미 들어갔다: 지워서 원래대로 돌려 놓는다.
-      if (added > 0) this.cellDelete(slot, start + length, added);
-      return false;
+    const way = planReplace(start, length, added, this.fieldRanges(slot));
+    if (way === null) return false; // replaceText 가 미리 걸러서 여기까지 오지 않는다
+    if (slot.kind === 'body' && way === 'core') return ok(this.doc.replaceText(slot.sec, slot.para, start, length, replacement));
+
+    const put = (offset: number, text: string): boolean => (slot.kind === 'body' ? ok(this.doc.insertText(slot.sec, slot.para, offset, text)) : this.cellInsert(slot, offset, text));
+    const cut = (offset: number, count: number): boolean => (slot.kind === 'body' ? ok(this.doc.deleteText(slot.sec, slot.para, offset, count)) : this.cellDelete(slot, offset, count));
+    const shapeBefore = slot.kind !== 'body' && length > 0 && added > 0 ? this.charProps(slot, start)?.charShapeId : undefined;
+
+    if (way === 'inner') {
+      // 새 글을 옛 글의 첫 글자 바로 뒤에 넣고(그 글자의 서식을 이어받는다), 옛 글의 나머지와 첫 글자를 차례로 지운다. 누름틀 자리에는 아무것도 넣지 않는다.
+      if (!put(start + 1, replacement)) return false;
+      if (!cut(start + 1 + added, length - 1)) {
+        cut(start + 1, added);
+        return false;
+      }
+      if (!cut(start, 1)) return false;
+    } else if (way === 'before') {
+      if (!put(start, replacement)) return false;
+      if (!cut(start + added, length)) {
+        cut(start, added);
+        return false;
+      }
+    } else {
+      if (added > 0 && !put(start + length, replacement)) return false;
+      if (length > 0 && !cut(start, length)) {
+        // 새 글은 이미 들어갔다: 지워서 원래대로 돌려 놓는다.
+        if (added > 0) cut(start + length, added);
+        return false;
+      }
     }
-    if (shapeBefore !== undefined && this.charProps(slot, start)?.charShapeId !== shapeBefore) {
+    if (isPathSlot(slot) && shapeBefore !== undefined && this.charProps(slot, start)?.charShapeId !== shapeBefore) {
       this.cellSetShape(slot, start, start + added, shapeBefore);
     }
     return true;
+  }
+
+  /**
+   * 이 문단에 든 누름틀의 글자 범위. 머리말·꼬리말·각주·미주와 표 캡션은 보지 않는다(빈 목록).
+   * 누름틀이 하나도 없는 문서는 한 번만 묻고 기억한다(우리 변경은 누름틀을 만들지 않는다).
+   */
+  private fieldRanges(slot: Slot): FieldRange[] {
+    if (this.noFields || !this.doc.getFieldList) return [];
+    if (slot.kind !== 'body' && !(isPathSlot(slot) && this.flatStep(slot) === null)) return [];
+    let fields: Array<{ startCharIdx?: number; endCharIdx?: number; location?: { sectionIndex?: number; paraIndex?: number; path?: Array<{ controlIndex?: number; cellIndex?: number; paraIndex?: number }> } }>;
+    try {
+      fields = JSON.parse(this.doc.getFieldList()) as typeof fields;
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(fields)) return [];
+    if (fields.length === 0) {
+      this.noFields = true;
+      return [];
+    }
+    const host = slot.kind === 'body' ? slot.para : slot.host;
+    const path = slot.kind === 'body' ? [] : slot.path;
+    const out: FieldRange[] = [];
+    for (const f of fields) {
+      const loc = f.location;
+      if (loc?.sectionIndex !== slot.sec || loc.paraIndex !== host || typeof f.startCharIdx !== 'number' || typeof f.endCharIdx !== 'number') continue;
+      const at = loc.path ?? [];
+      if (at.length !== path.length) continue;
+      if (!at.every((p, i) => p.controlIndex === path[i]?.controlIndex && (p.cellIndex ?? 0) === path[i]?.cellIndex && p.paraIndex === path[i]?.cellParaIndex)) continue;
+      out.push({ start: f.startCharIdx, end: f.endCharIdx });
+    }
+    return out;
+  }
+
+  /** 누름틀에 바로 붙은 글이라 이 변경(과 그 되돌리기)을 안전하게 할 수 없는가 */
+  private blockedByField(slot: Slot, start: number, length: number, added: number): boolean {
+    const fields = this.fieldRanges(slot);
+    if (fields.length === 0) return false;
+    const way = planReplace(start, length, added, fields);
+    if (way === null) return true;
+    // 걸친 누름틀이 있으면 예전 방식 그대로다(되돌리기도 그렇다).
+    if (fields.some((f) => f.start < start + length && start < f.end)) return false;
+    return planReplace(start, added, length, shiftFields(fields, start, length, added)) === null;
   }
 
   private replaceInArea(slot: HfSlot | NoteSlot, start: number, length: number, replacement: string): boolean {
@@ -1355,6 +1467,9 @@ export class HwpModel {
     const start = codePointLength(cur.slice(0, idx));
     const length = codePointLength(op.find);
     const expected = raw.slice(0, idx) + op.replace + raw.slice(idx + op.find.length);
+    if (this.blockedByField(slot, start, length, codePointLength(op.replace))) {
+      return unsupported('누름틀(입력 칸)에 바로 붙은 글이라 바꿀 수 없어요. 바꿀 글을 앞 글자까지 넓혀서 다시 제안받거나 문서에서 직접 고쳐 주세요.');
+    }
     if (!this.replaceRange(slot, start, length, op.replace)) return failed('한글 편집기가 글을 바꾸지 못했어요.');
 
     const afterRaw = slot.kind === 'caption' ? this.cellRaw(slot) : this.text(slot);

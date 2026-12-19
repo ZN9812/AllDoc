@@ -173,12 +173,13 @@ export function openAreaSample(
   for (const n of notes) {
     const made = JSON.parse(n.kind === 'endnote' ? built.insertEndnote(0, n.para, n.at) : built.insertFootnote(0, n.para, n.at)) as { paraIdx: number; controlIdx: number };
     // 첫 문단은 번호 자리(2글자) 뒤에 모든 줄을 이어 쓴 뒤, 줄 경계에서 뒤쪽부터 쪼갠다.
-    // 코어의 각주 문단 쪼개기는 번호 자리 때문에 위치가 한 글자 앞으로 쏠려서 +1 로 맞춘다. 맞게 쪼개졌는지 아래에서 확인한다.
+    // 코어 0.9.2 의 각주 문단 쪼개기는 글 읽기와 같은 글자 위치를 쓴다(0.8.6 에서는 번호 자리 때문에 한 글자 앞으로 쏠려 +1 로 맞췄다.
+    // 두 코어를 불러 "  ABCDEFG" 를 위치 3 에서 쪼개 보니 0.8.6 은 "  "|"ABCDEFG", 0.9.2 는 "  A"|"BCDEFG"였다). 맞게 쪼개졌는지 아래에서 확인한다.
     built.insertTextInFootnote(0, made.paraIdx, made.controlIdx, 0, 2, n.lines.join(''));
     let boundary = 2 + [...n.lines.join('')].length;
     for (let q = n.lines.length - 1; q >= 1; q--) {
       boundary -= [...(n.lines[q] as string)].length;
-      built.splitParagraphInFootnote(0, made.paraIdx, made.controlIdx, 0, boundary + 1);
+      built.splitParagraphInFootnote(0, made.paraIdx, made.controlIdx, 0, boundary);
     }
     const got = (JSON.parse(built.getFootnoteInfo(0, made.paraIdx, made.controlIdx)) as { texts: string[] }).texts.map((t, q) => (q === 0 ? t.slice(2) : t));
     if (JSON.stringify(got) !== JSON.stringify(n.lines)) throw new Error(`시험 문서의 각주를 줄 단위로 만들지 못했어요: ${JSON.stringify(got)}`);
@@ -326,12 +327,13 @@ export interface CaptionSampleInfo {
 }
 
 /**
- * 코어가 새 캡션에 넣는 글("그림  ": 라벨 + 번호 자리 + 공백)을 실제 문서처럼 "라벨 + 공백 + 번호 자리 + 공백 + 글"로 바꾼다
+ * 코어가 새 캡션에 넣는 글 뒤에 공백과 글을 이어 써서 실제 문서처럼 "라벨 + 공백 + 번호 자리 + 공백 + 글"로 만든다
  * (내보낸 HWPX 의 XML 에서 `그림 ` + autoNum + ` 글` 이 되는 모양이다).
+ * 코어 0.9.2 가 새 캡션에 넣는 글은 "그림  "(라벨 + 공백 + 번호 자리)이고 XML 로는 `그림 ` + autoNum 이다. 그래서 글 끝(번호 뒤)에 이어 쓰기만 한다.
+ * (0.8.6 은 "라벨 + 번호 자리 + 공백"을 넣어서 라벨 뒤에 공백을 하나 더 넣어야 했다. 두 코어를 불러 내보낸 XML 로 확인했다.)
  */
-function dressCaption(raw: { length(): number; insert(offset: number, text: string): void }, labelLength: number, text: string | undefined): void {
-  raw.insert(labelLength, ' ');
-  if (text) raw.insert(raw.length(), text);
+function dressCaption(raw: { length(): number; insert(offset: number, text: string): void }, text: string | undefined): void {
+  if (text) raw.insert(raw.length(), ` ${text}`);
 }
 
 /**
@@ -360,7 +362,6 @@ export function buildCaptionSample(
       const path = JSON.stringify([{ controlIndex: made.controlIdx, cellIndex: 0, cellParaIndex: 0 }]);
       dressCaption(
         { length: () => built.getCellParagraphLengthByPath(0, made.paraIdx, path), insert: (o, t) => void built.insertTextInCellByPath(0, made.paraIdx, path, o, t) },
-        2,
         item.picture.caption,
       );
     } else if (item.table) {
@@ -378,7 +379,6 @@ export function buildCaptionSample(
           length: () => built.getCellParagraphLength(0, made.paraIdx, made.controlIdx, TABLE_CAPTION_CELL, 0),
           insert: (o, text) => void built.insertTextInCell(0, made.paraIdx, made.controlIdx, TABLE_CAPTION_CELL, 0, o, text),
         },
-        1,
         t.caption,
       );
     }

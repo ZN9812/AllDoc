@@ -10,7 +10,7 @@ import { loadNodeCore, openCaptionSample, TABLE_CAPTION_CELL, TEST_PNG, type Cap
 const FORMATS: HwpFormat[] = ['hwp', 'hwpx'];
 
 // 본문: 0 첫 문단, 1 그림이 놓인 빈 문단, 2·4 표가 놓인 문단(코어가 표 뒤에 빈 문단을 하나씩 더 둔다), 6 끝 문단
-// 코어가 새로 만든 표 캡션은 내보냈다가 다시 열면 글 끝에 공백이 하나 붙는다(왕복하면 더 늘지는 않는다. 실제 예제 문서의 캡션은 왕복해도 같다).
+// 코어 0.8.6 은 새로 만든 표 캡션을 내보냈다가 다시 열면 글 끝에 공백을 하나 붙였다. 0.9.2 는 붙이지 않는다(두 코어를 불러 확인했다).
 const SPEC: CaptionSampleSpec = {
   body: ['첫 문단 몇일 뒤', '', '', '', '끝 문단'],
   pictures: [{ para: 1, caption: '시스템 구성도 할려고' }],
@@ -20,8 +20,8 @@ const SPEC: CaptionSampleSpec = {
   ],
 };
 const PICTURE = '그림 № 시스템 구성도 할려고';
-const TABLE_TOP = '표 № 월별 현황 되요 ';
-const TABLE_BOTTOM = '표 № 분기 현황 ';
+const TABLE_TOP = '표 № 월별 현황 되요';
+const TABLE_BOTTOM = '표 № 분기 현황';
 
 const byText = (s: DocSummary, text: string) => s.paragraphs.find((p) => p.text === text);
 const indexOf = (model: HwpModel, text: string): number => {
@@ -64,7 +64,7 @@ async function pictureCaptionXml(bytes: Uint8Array): Promise<{ before: string; a
 describe('캡션 번호 자리 어림(captionNumberZone)', () => {
   it('라벨 + 공백 + 번호 자리 + 공백 + 글 모양에서 번호 자리를 찾는다', () => {
     expect(captionNumberZone('그림   시스템 구성도')).toEqual({ at: 3, from: 2, to: 5 });
-    expect(captionNumberZone('표  ')).toEqual({ at: 2, from: 1, to: 3 }); // 코어가 새 캡션에 넣는 모양(번호 자리가 덩어리의 첫 글자라 한 글자 어긋나는 쪽으로 어림한다)
+    expect(captionNumberZone('표  ')).toEqual({ at: 2, from: 1, to: 3 }); // 코어 0.9.2 가 새 캡션에 넣는 모양(라벨 + 공백 + 번호 자리)
     expect(captionNumberZone('Fig.  Overview')).toEqual({ at: 5, from: 4, to: 6 });
   });
 
@@ -182,10 +182,10 @@ describe('캡션 글 고치기', () => {
     // 모델을 거치지 않고 코어를 직접 읽어도 바뀌어 있고, 번호 자리(공백 셋의 가운데)는 그대로다.
     const pic = pictures[0] as { para: number; control: number };
     expect(rawPicture(doc, pic.para, pic.control)).toBe('그림   시스템 구성도 하려고');
-    expect(rawTable(doc, (tables[0] as { para: number }).para, (tables[0] as { control: number }).control)).toBe('표   월별 현황 돼요 ');
-    expect(rawTable(doc, (tables[1] as { para: number }).para, (tables[1] as { control: number }).control)).toBe('표   월별 분기 현황 ');
+    expect(rawTable(doc, (tables[0] as { para: number }).para, (tables[0] as { control: number }).control)).toBe('표   월별 현황 돼요');
+    expect(rawTable(doc, (tables[1] as { para: number }).para, (tables[1] as { control: number }).control)).toBe('표   월별 분기 현황');
     const edited = model.summarize();
-    expect(texts(edited)).toEqual(['첫 문단 며칠 뒤', '그림 № 시스템 구성도 하려고', '표 № 월별 현황 돼요 ', '가', '나', '다', '표 № 월별 분기 현황 ', '끝 문단']);
+    expect(texts(edited)).toEqual(['첫 문단 며칠 뒤', '그림 № 시스템 구성도 하려고', '표 № 월별 현황 돼요', '가', '나', '다', '표 № 월별 분기 현황', '끝 문단']);
     expect(edited.paragraphs.map((p) => p.area ?? p.cell ?? null)).toEqual(before.paragraphs.map((p) => p.area ?? p.cell ?? null)); // 위치는 그대로
 
     // 파일로 내보내고 다시 읽어도 같다: 손실이 없고 글·위치·서식이 그대로다.
@@ -306,8 +306,8 @@ describe('표 칸 안에 놓인 그림의 캡션', () => {
     built.insertPicture(0, 0, 0, '', TEST_PNG, 7200, 7200, 1, 1, 'png', '본문 그림');
     built.setPictureProperties(0, 0, 2, JSON.stringify({ hasCaption: true }));
     const path = JSON.stringify([{ controlIndex: 2, cellIndex: 0, cellParaIndex: 0 }]);
-    built.insertTextInCellByPath(0, 0, path, 2, ' ');
-    built.insertTextInCellByPath(0, 0, path, built.getCellParagraphLengthByPath(0, 0, path), '칸 안 그림 설명');
+    // 코어가 넣는 "그림 " + 번호 뒤에 이어 쓴다(testing.ts 의 dressCaption 과 같다).
+    built.insertTextInCellByPath(0, 0, path, built.getCellParagraphLengthByPath(0, 0, path), ' 칸 안 그림 설명');
     const table = JSON.parse(built.createTable(0, 1, 0, 1, 1)) as { paraIdx: number; controlIdx: number };
     built.insertTextInCell(0, table.paraIdx, table.controlIdx, 0, 0, 0, '칸 안 문단');
     built.copyControl(0, 0, '', 2);

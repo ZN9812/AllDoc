@@ -154,34 +154,52 @@ describe.skipIf(files.length === 0 && !REQUIRED)('실제 한글 문서(예제 �
   });
 
   // 글상자가 있는 예제 문서: 글상자 개수를 문서에서 직접 확인한 값과 맞춘다.
-  const BOXES: Record<string, { boxes: number; bodyBoxes: number; texts: string[] }> = {
-    'kps-ai.hwp': { boxes: 3, bodyBoxes: 3, texts: ['붙임'] }, // 글상자 셋 중 글이 있는 것은 하나
-    'field-01.hwp': { boxes: 6, bodyBoxes: 6, texts: ['목  차', '03  목차 입력'] }, // 구역이 셋. 둘째 구역에 글상자 여섯, 모두 글이 있다(채워진 누름틀의 글 포함)
-    'BlogForm_BookReview.hwp': { boxes: 1, bodyBoxes: 0, texts: ['이곳에 책 표지 그림을 넣으세요.'] }, // 표 칸 안에 놓인 글상자 하나
+  // read 는 글이 있어 읽는 글상자 문단 수다. 코어 0.9.2 는 문서를 열 때 아직 채우지 않은 누름틀(수정 표시가 없고 값이 안내문과 같은 것)의 글을
+  // 빈 값으로 바꾸고 안내문으로만 보여 준다(코어 소스 document/initial_fields.rs. 저장하면 파일에는 그 글이 그대로 남는 것을 0.8.6 으로 다시 열어 확인했다).
+  // 그래서 0.8.6 에서 글로 읽히던 누름틀 안내문("03  목차 입력"의 "목차 입력", "이곳에 책 표지 그림을 넣으세요.")은 이제 읽지 않는다.
+  const BOXES: Record<string, { boxes: number; bodyBoxes: number; read: number; texts: string[] }> = {
+    'kps-ai.hwp': { boxes: 3, bodyBoxes: 3, read: 1, texts: ['붙임'] }, // 글상자 셋 중 글이 있는 것은 하나
+    'field-01.hwp': { boxes: 6, bodyBoxes: 6, read: 6, texts: ['목  차', '01', '03'] }, // 구역이 셋. 둘째 구역에 글상자 여섯, 모두 번호 글이 있다(다섯은 뒤에 채우지 않은 누름틀이 있다)
+    'BlogForm_BookReview.hwp': { boxes: 1, bodyBoxes: 0, read: 0, texts: [] }, // 표 칸 안에 놓인 글상자 하나. 든 것은 채우지 않은 누름틀뿐이라 읽을 글이 없다
   };
   it.each(Object.keys(BOXES).filter((n) => files.includes(n)))('%s: 글상자를 읽는다(개수와 글, 위치)', (name) => {
     const { Doc, bytes, kind } = open(name);
     const model = new HwpModel(new Doc(bytes), kind);
-    const want = BOXES[name] as { boxes: number; bodyBoxes: number; texts: string[] };
+    const want = BOXES[name] as { boxes: number; bodyBoxes: number; read: number; texts: string[] };
     expect(model.describeStructure()).toMatchObject({ boxes: want.boxes, bodyBoxes: want.bodyBoxes });
     const read = model.summarize().paragraphs.filter((p) => p.area?.kind === 'textbox');
-    expect(read.length).toBeGreaterThan(0);
+    expect(read.length).toBe(want.read);
     expect(read.every((p) => p.area && (p.area.number ?? 0) >= 1 && p.cell === undefined && p.text.trim().length > 0)).toBe(true);
     for (const text of want.texts) expect(read.map((p) => p.text.trim())).toContain(text);
   });
 
-  // 누름틀(입력 칸)이 든 실제 글상자: field-01.hwp 의 둘째 구역 글상자 다섯 개 중 셋은 값이 채워진 누름틀이 들어 있다("03  목차 입력"에서 "목차 입력"이 누름틀의 값).
+  // 누름틀(입력 칸)이 든 실제 글상자: field-01.hwp 의 둘째 구역 글상자 다섯 개에는 번호 글 뒤에 누름틀이 있다("03  " 다음이 누름틀).
+  // 예제 파일의 누름틀은 모두 채우지 않은 것이라(코어 0.9.2 는 값을 비워 보여 준다), 셋은 코어의 누름틀 값 넣기(setFieldValue)로 "목차 입력"을 채워 쓴다
+  // (그러면 수정 표시가 붙어 값이 글로 읽히고, 내보냈다 다시 열어도 남는 것을 확인했다).
   // 누름틀 안, 누름틀 시작을 걸치는 것, 값 전체, 누름틀 앞을 바꿔도 글이 맞게 바뀌고, 누름틀이 남고, 내보냈다 다시 읽어도 같고, 되돌리면 처음과 같다.
+  // 채우지 않은 누름틀보다 앞의 글을 바꾸는 것도 같다(안내문은 글이 아니라서 그대로 안내문으로 남는다).
   const FIELD_DOC = 'field-01.hwp';
   const FIELD_BOX_EDITS: Array<[string, string, string, string]> = [
     ['03  목차 입력', '목차', '차례', '03  차례 입력'],
     ['03  목차 입력', '03  목차', '3 차례', '3 차례 입력'],
     ['04  목차 입력', '목차 입력', '제목', '04  제목'],
     ['05  목차 입력', '  ', ' ', '05 목차 입력'],
+    ['01  ', '01', '1', '1  '], // 채우지 않은 누름틀 앞
   ];
+  // 하지 않는 것: 채우지 않은(값이 빈) 누름틀 바로 앞에서 끝나는 글을 바꾸면 새 글이 누름틀 값으로 들어간다("02  "의 "  "를 " "로 바꾸면 누름틀 값이 " "이 된다).
+  // 표 칸·글상자의 글 바꾸기가 "새 글을 옛 글 바로 뒤에 넣고 옛 글을 지우는" 방식이라 생기는 일이고 코어 0.8.6 에서도 같았다(아직 고치지 않은 한계).
+  /** field-01.hwp 의 둘째 구역 글상자 03·04·05 의 누름틀(컨트롤 4·5·6 번 글상자 안)을 "목차 입력"으로 채운 파일 */
+  const filledFieldDoc = (Doc: ReturnType<typeof loadNodeCore>, bytes: Uint8Array): Uint8Array => {
+    const d = new Doc(bytes);
+    const fields = JSON.parse(d.getFieldList()) as Array<{ fieldId: number; name: string; location: { path?: Array<{ controlIndex: number }> } }>;
+    for (const f of fields) if (f.name === '목차1' && [4, 5, 6].includes(f.location.path?.[0]?.controlIndex ?? -1)) d.setFieldValue(f.fieldId, '목차 입력');
+    return new Uint8Array(d.exportHwp());
+  };
   it.skipIf(!files.includes(FIELD_DOC)).each(FIELD_BOX_EDITS)('누름틀이 든 글상자 "%s"에서 "%s"를 "%s"로 바꾼다', async (text, find, replace, want) => {
-    const { Doc, bytes, kind } = open(FIELD_DOC);
+    const { Doc, bytes: original, kind } = open(FIELD_DOC);
+    const bytes = filledFieldDoc(Doc, original);
     const fieldCount = (d: InstanceType<typeof Doc>): number => (JSON.parse(d.getFieldList()) as Array<{ name: string }>).filter((f) => f.name === '목차1').length;
+    const fieldValues = (d: InstanceType<typeof Doc>): string[] => (JSON.parse(d.getFieldList()) as Array<{ name: string; value: string }>).filter((f) => f.name === '목차1').map((f) => f.value);
     const model = new HwpModel(new Doc(bytes), kind);
     const before = model.summarize().paragraphs;
     const found = before.find((p) => p.text === text);
@@ -196,6 +214,8 @@ describe.skipIf(files.length === 0 && !REQUIRED)('실제 한글 문서(예제 �
     const reopened = new Doc(out.bytes);
     expect(new HwpModel(reopened, kind).summarize().paragraphs.find((p) => p.index === (found as ParagraphInfo).index)?.text).toBe(want);
     expect(fieldCount(reopened), '누름틀 수').toBe(fieldCount(new Doc(bytes)));
+    // 누름틀 앞을 바꾼 경우 누름틀 값은 그대로다(채우지 않은 누름틀은 빈 값 그대로, 채운 누름틀은 "목차 입력" 그대로).
+    if (!text.endsWith('목차 입력') || !find.includes('목차')) expect(fieldValues(reopened)).toEqual(fieldValues(new Doc(bytes)));
 
     expect((await model.apply(r.inverse)).ok).toBe(true);
     expect(model.summarize().paragraphs).toEqual(before);

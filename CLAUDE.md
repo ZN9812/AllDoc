@@ -25,7 +25,7 @@ compiler/ LaTeX 컴파일 일꾼(별도 이미지 compiler/Dockerfile). bubblewr
 templates/latex/  LaTeX 템플릿. 빌드 때 web/public/templates/*.zip 으로 묶는다(web/scripts/pack-templates.mjs)
 e2e/     Playwright. 빌드한 서버(포트 8799, AUTH_MODE=dev, AI_PROVIDER=mock, COMPILER=mock)에 붙는다
 ```
-- 한글은 rhwp(`@rhwp/core` 코어 + 자체 호스팅한 편집기 rhwp-studio), Word 는 SuperDoc 이다. SuperDoc 의 독점 DOCX 엔진 라이선스는 README·`THIRD_PARTY_NOTICES.md` 를 보고, `VITE_DISABLE_DOCX=1` 로 Word 지원을 끌 수 있다.
+- 한글은 rhwp 0.9.2(`@rhwp/core` 코어 + 자체 호스팅한 편집기 rhwp-studio. 둘은 같은 버전으로 함께 올린다: `web/package.json` 과 `web/scripts/build-rhwp-studio.mjs` 의 TAG·COMMIT·CORE_VERSION, 올린 기록은 `docs/WORKFLOW.md` "코어 0.9.2 로 올림"), Word 는 SuperDoc 이다. SuperDoc 의 독점 DOCX 엔진 라이선스는 README·`THIRD_PARTY_NOTICES.md` 를 보고, `VITE_DISABLE_DOCX=1` 로 Word 지원을 끌 수 있다.
 
 ## 명령어
 ```bash
@@ -47,7 +47,8 @@ npm run test:escape -w compiler                                            # 탈
 - `model.ts` 의 `HwpModel` 은 문서를 "문단 칸"으로 문서 순서대로 늘어놓고, 그 칸 번호가 AI 가 보는 문단 번호다. 칸 종류는 본문·표 칸·글상자·캡션·머리말·꼬리말·각주·미주다(파일 맨 위 주석에 순서 규칙이 있다).
   변경(`replaceText`·`setCharStyle`·`setParaStyle`)은 문단 글의 지문(`guard`)이 맞을 때만 적용하고, 한 묶음에서 하나라도 실패하면 모두 되돌린다(`applyAtomic`).
 - 코어는 글자를 코드 포인트로 센다(자바스크립트 문자열 위치와 다름). 표 칸·글상자·그림 캡션은 경로 함수(`*InCellByPath`), 표 캡션은 칸 번호 65534 를 쓰는 평평한 함수로 읽고 고친다. 문단 서식은 본문에 바로 놓인 개체만 된다.
-- 코어 함정: `getControls()` 는 구역이 둘 이상인 문서에서 표 칸·글상자 안 컨트롤을 빠뜨린다(믿지 않는다). `getFootnoteInfo` 는 글 속 탭 때문에 깨진 JSON 을 줄 수 있다. 캡션의 자동 번호는 글 속 공백 한 글자로만 보이고 캐럿·선택 위치는 번호 글자만큼 어긋난다(`docs/CAPTION.md`).
+- 코어 함정: `getControls()` 는 구역이 둘 이상인 문서에서 표 칸·글상자 안 컨트롤을 빠뜨린다(믿지 않는다). `getFootnoteInfo` 는 글 속 탭 때문에 깨진 JSON 을 줄 수 있다. 캡션의 자동 번호는 글 속 공백 한 글자로만 보인다. 캐럿·선택 위치가 번호 글자만큼 어긋나는 것은 0.8.6 편집기에서 확인했고, 0.9.2 는 Node 에서는 어긋나지 않았지만 편집기 화면으로는 확인하지 않았다(`docs/CAPTION.md`).
+  빈 누름틀의 자리에 글을 넣으면 코어가 그 글을 누름틀 값으로 넣는다(글 바꾸기는 `planReplace` 가 넣는 자리를 고르고, 안전한 자리가 없으면 바꾸지 않는다). 0.9.2 는 문서를 열 때 채우지 않은 누름틀의 글을 빈 값으로 바꿔 안내문으로만 보여 준다(저장하면 파일에는 남는다).
   `issue2063_huge_cellbreak_table.hwp` 는 코어가 열지 못하고, HWP 3.0 은 지원하지 않는다.
 - 편집기(rhwp-studio)는 별도 화면(iframe)이다. `web/scripts/build-rhwp-studio.mjs` 가 빌드 때 패치를 끼워 `window.__alldocFocusCell` 을 노출하고, "문서에서 보기"가 그것을 쓴다.
 - 시험은 진짜 코어를 Node 에서 불러(`testing.ts`: `loadNodeCore`, `openSample`·`openTableSample`·`openAreaSample`·`openBoxSample`·`openCaptionSample`) 문서를 만들어 내보냈다 다시 열어 쓴다.

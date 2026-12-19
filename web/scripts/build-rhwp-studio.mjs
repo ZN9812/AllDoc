@@ -19,10 +19,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = 'https://github.com/edwardkim/rhwp.git';
-const TAG = 'v0.8.6';
+const TAG = 'v0.9.2';
 /** 태그가 가리키는 커밋. 태그가 다른 내용으로 바뀌어도 이 값과 다르면 빌드하지 않는다. */
-const COMMIT = 'f1f9c6ae58344ee9368996d3543f76b9345cf227';
-const CORE_VERSION = '0.8.6';
+const COMMIT = 'c5208776a4d6c53eb228ad240a5253f79934eb19';
+const CORE_VERSION = '0.9.2';
+
+/** 편집기 소스가 가져다 쓰는, 받지 않는 폴더(Rust 코어 소스)의 파일. 폴더 전체(1,000개가 넘는 파일) 대신 이 파일만 받는다. */
+const EXTRA_FILES = ['src/renderer/square_gradient.sksl'];
 
 /** 편집기 소스에 끼우는 패치의 번호. 바뀌면 이미 빌드된 편집기도 다시 빌드한다. */
 const PATCH = 'focus-cell-v1';
@@ -71,7 +74,8 @@ const PATCHES = [
   },
   {
     file: ['src', 'main.ts'],
-    anchor: /^([ \t]*)if \(import\.meta\.env\.DEV\) \{\n[ \t]*\(window as any\)\.__inputHandler = inputHandler;/m,
+    // 개발용 전역(__inputHandler)을 두는 if 블록 바로 앞에 끼운다. 그 블록 안에서 다른 것을 먼저 하는 버전(0.9.2)도 있어서 사이의 줄을 몇 줄 허용한다.
+    anchor: /^([ \t]*)if \(import\.meta\.env\.DEV\) \{\n(?:(?![ \t]*if \(import\.meta\.env\.DEV\)).*\n){0,20}?[ \t]*\(window as any\)\.__inputHandler = inputHandler;/m,
     snippet: `// [${PATCH_MARK}] 호스트 앱이 표 칸으로 이동할 수 있게 노출한다.
 (window as any).__alldocFocusCell = (pos: any, end?: number): boolean => inputHandler.focusCellPosition(pos, end);
 `,
@@ -146,14 +150,23 @@ try {
   }
 
   console.log(`한글 편집기(rhwp-studio ${TAG})를 빌드합니다…`);
+  const headOf = () => run('git', ['rev-parse', 'HEAD'], { cwd: src });
+  // 예전 버전을 받아 둔 폴더(.cache)가 남아 있으면 지우고 새로 받는다(버전을 올린 뒤 처음 빌드할 때).
+  if (existsSync(join(src, '.git')) && headOf() !== COMMIT) rmSync(src, { recursive: true, force: true });
   if (!existsSync(join(src, '.git'))) {
     rmSync(src, { recursive: true, force: true });
     mkdirSync(cache, { recursive: true });
     // 사용자의 git 설정(Windows 의 core.autocrlf=true)이 소스를 CRLF 로 바꾸면 패치 자리를 찾지 못한다.
     run('git', ['clone', '-c', 'core.autocrlf=false', '--depth', '1', '--branch', TAG, '--filter=blob:none', '--sparse', REPO, src]);
   }
-  run('git', ['sparse-checkout', 'set', 'rhwp-studio', 'npm/editor', 'npm/hwpctrl-ocx', 'assets/fonts'], { cwd: src });
-  const head = run('git', ['rev-parse', 'HEAD'], { cwd: src });
+  // 편집기 소스가 폴더 밖에서 가져오는 것까지 받는다: 연결 코드(npm), 공용 코드(rhwp-shared), 저장소에 담아 둔 npm 의존성(vendor/npm), 글꼴.
+  run('git', ['sparse-checkout', 'set', 'rhwp-studio', 'npm/editor', 'npm/hwpctrl-ocx', 'assets/fonts', 'rhwp-shared', 'vendor/npm'], { cwd: src });
+  const head = headOf();
+  for (const f of EXTRA_FILES) {
+    const to = join(src, ...f.split('/'));
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, run('git', ['show', `${COMMIT}:${f}`], { cwd: src }) + '\n');
+  }
   if (head !== COMMIT) throw new Error(`받은 소스의 커밋(${head})이 정해 둔 커밋(${COMMIT})과 달라서 중단해요.`);
 
   const studio = join(src, 'rhwp-studio');

@@ -2,13 +2,15 @@
 // 화면과의 약속은 web/src/forms/fill.ts(RowAdd·RowAddResult)에 있다.
 //
 // 넣는 규칙
-// - 본문에 바로 놓인 표만 한다. 코어의 행 넣기·지우기·칸 합치기 함수는 (구역, 문단, 컨트롤 번호)로 본문의 표만 가리킨다(경로를 받는 함수가 없다).
-//   표 안의 표·글상자 안의 표는 unsupported 로 알리고 문서를 건드리지 않는다.
+// - 본문에 바로 놓인 표만 한다. 여기서 쓰는 코어의 행 넣기·지우기·칸 합치기 함수는 (구역, 문단, 컨트롤 번호)로 본문의 표만 가리킨다.
+//   표 안의 표·글상자 안의 표는 unsupported 로 알리고 문서를 건드리지 않는다(코어 0.9.2 에는 경로를 받는 함수 …ByPath 가 생겼지만 아직 쓰지 않는다).
 // - 칸 나눔: 기준 행을 지나가는 세로 병합 칸(위에서 내려오든 기준 행에서 시작하든)은 한 행 늘어나고,
 //   새 행에는 기준 행에서 시작하는 높이 한 행짜리 칸들만 같은 열·같은 colSpan 으로 생긴다.
-//   코어(이 PC 에서 확인): 병합 칸의 안쪽(마지막 행이 아닌 행) 아래에 넣으면 rowSpan 을 늘려 주지만, 위에서 내려와 기준 행에서 끝나는 칸은 늘리지 않고
-//   그 열에 새 낱칸을 만든다. 그래서 그 칸과 새 낱칸을 합친다(합치면 코어가 칸 높이를 두 칸 높이의 합으로 바꾸므로, 코어가 스스로 늘릴 때처럼 원래 높이로 되돌린다).
-//   가로로 합친 칸도 새 행에는 낱칸들로 생기므로 같은 범위를 합친다.
+//   코어(0.8.6·0.9.2 에서 실험으로 확인): 병합 칸의 안쪽(마지막 행이 아닌 행) 아래에 넣으면 rowSpan 을 늘려 주고 칸 높이는 그대로 두지만,
+//   위에서 내려와 기준 행에서 끝나는 칸은 늘리지 않고 그 열에 새 칸을 만든다. 그래서 그 칸과 새 칸을 합친다(합치면 코어가 칸 높이를 합친 칸 높이의 합으로 바꾸므로,
+//   코어가 스스로 늘릴 때처럼 원래 높이로 되돌린다). 늘어난 세로 병합 칸은 모두 글·칸 속성(높이 포함)·첫 문단 모양이 넣기 전과 같은지 본다.
+//   가로로 합친 칸: 0.8.6 은 새 행에 낱칸들로 만들어서 우리가 합쳤지만, 0.9.2 는 기준 행의 가로 병합을 새 행에 그대로 만든다(위에서 내려와 기준 행에서 끝나는
+//   가로·세로 병합 칸 아래에도 같은 colSpan 의 칸을 만든다). 그래서 합치지 않고 칸 구성 검사로만 확인한다.
 // - 칸 속성·모양: 코어는 새 칸에 칸 크기만 이어 주고 테두리·배경·글자 모양·문단 모양은 기준 행과 다르게 줄 때가 있다(실제 양식에서 확인).
 //   그래서 새 칸마다 기준 행의 같은 열 칸에서 칸 속성(크기·안 여백·세로 정렬·글자 방향 등. 누름틀 이름 fieldName 은 옮기지 않는다)과 테두리·배경 번호,
 //   첫 문단의 스타일·문단 모양·글자 모양을 옮겨 입힌다. 테두리 번호는 새 테두리 항목을 만들지 않고 이웃 칸도 건드리지 않는 함수(applyCellBorderFillIds)로 입힌다.
@@ -20,6 +22,8 @@
 // 되돌리기: undo.paragraphs(새 행 칸들의 첫 문단)로 그 행을 찾는다. 모두 같은 본문 표의 같은 행에서 시작하는 칸이어야 하고, 그 행의 칸 구성(열·colSpan)과
 //   그 행을 지나가는 세로 병합 칸의 구성이 넣을 때 적어 둔 것과 같아야 하며(다르면 stale), 칸마다 빈 문단 하나이고 개체가 없어야 한다(글이 있으면 stale).
 //   그 행을 지운 뒤 칸 구성이 "그 행을 빼고 지나가던 칸을 한 행 줄인 것"과 다르면 스냅숏으로 되돌리고 실패. undo.data 에 문단 칸 번호는 넣지 않는다.
+//   코어 0.9.2 의 deleteTableRow 는 지운 행을 지나가던 세로 병합 칸의 높이를 그 행 높이만큼 줄인다(0.8.6 은 그대로 뒀다. 넣을 때는 두 판 모두 늘리지 않아서
+//   넣고 지우면 병합 칸이 처음보다 낮아진다). 그래서 지나가던 칸의 높이를 지우기 전 값으로 되돌리고, 칸 속성이 지우기 전과 같은지 본다.
 import type { FillFailure, FillUndo, ParagraphShift, RowAdd, RowAddResult, UndoResult } from '../../forms/fill';
 import { inBatch, okOf, restore } from './fill';
 import type { CellSlot, FillHost, HwpDocLike, Slot } from './model';
@@ -342,9 +346,9 @@ export function addTableRow(host: FillHost, at: RowAdd): RowAddResult {
   const refCells = startingAt(cells, r0).filter((c) => c.rowSpan === 1);
   if (refCells.length === 0) return unsupported('이 행은 모든 칸이 위아래 칸과 합쳐져 있어서 아래에 행을 넣을 수 없어요. 문서에서 직접 넣어 주세요.');
 
-  // 기준 칸에서 옮겨 입힐 것과, 새 행 아래까지 늘릴 칸(위에서 내려와 기준 행에서 끝나는 칸)의 지금 모습
+  // 기준 칸에서 옮겨 입힐 것과, 새 행까지 늘어날 세로 병합 칸(기준 행을 덮는 높이 두 행 이상의 칸)의 지금 모습
   let sources: Source[];
-  let extend: Array<{
+  let spans: Array<{
     cell: Cell;
     props: Props;
     texts: string[];
@@ -357,8 +361,8 @@ export function addTableRow(host: FillHost, at: RowAdd): RowAddResult {
       props: cellProps(doc, t, c.index),
       shapes: cellShapes(doc, t, c.index),
     }));
-    extend = cells
-      .filter((c) => c.row < r0 && c.row + c.rowSpan - 1 === r0)
+    spans = cells
+      .filter((c) => c.rowSpan > 1 && c.row <= r0 && c.row + c.rowSpan - 1 >= r0)
       .map((c) => ({
         cell: c,
         props: cellProps(doc, t, c.index),
@@ -380,27 +384,30 @@ export function addTableRow(host: FillHost, at: RowAdd): RowAddResult {
     };
     try {
       must(doc.insertTableRow(t.sec, t.host, t.control, r0, true), '행을 넣지');
-      // 위에서 내려와 기준 행에서 끝나는 칸은 새 행까지 늘린다(새 행에 생긴 낱칸과 합치고 높이를 되돌린다).
-      for (const x of extend) {
+      // 위에서 내려와 기준 행에서 끝나는 칸은 새 행까지 늘린다(새 행에 생긴 칸과 합친다).
+      for (const x of spans) {
         const c = x.cell;
+        if (c.row + c.rowSpan - 1 !== r0) continue;
         must(doc.mergeTableCells(t.sec, t.host, t.control, c.row, c.col, n, c.col + c.colSpan - 1), '칸을 합치지');
-        const merged = readCells(doc, t).find((y) => y.row === c.row && y.col === c.col);
-        if (!merged) throw new RowError('합친 칸을 찾지 못했어요.');
-        const props = cellProps(doc, t, merged.index);
-        if (props.height !== x.props.height) must(doc.setCellProperties(t.sec, t.host, t.control, merged.index, JSON.stringify({ height: x.props.height })), '칸 높이를 되돌리지');
-        const now = cellProps(doc, t, merged.index);
-        const changed = Object.keys(x.props).some((k) => JSON.stringify(now[k]) !== JSON.stringify(x.props[k]));
-        const texts = cellTexts(doc, t, merged.index);
-        const shapes = cellShapes(doc, t, merged.index);
+      }
+
+      const now = readCells(doc, t);
+      if (layoutKey(now) !== expected) throw new RowError('넣은 행의 칸 나눔이 기준 행과 달라서 넣지 않았어요. 문서에서 직접 넣어 주세요.', 'unsupported');
+      // 늘어난 세로 병합 칸은 높이를 넣기 전 값으로 두고(합치면 코어가 높이를 합으로 바꾼다), 글·칸 속성·첫 문단 모양이 넣기 전과 같은지 본다.
+      for (const x of spans) {
+        const grown = now.find((y) => y.row === x.cell.row && y.col === x.cell.col);
+        if (!grown) throw new RowError('합친 칸을 찾지 못했어요.');
+        if (cellProps(doc, t, grown.index).height !== x.props.height) {
+          must(doc.setCellProperties(t.sec, t.host, t.control, grown.index, JSON.stringify({ height: x.props.height })), '칸 높이를 되돌리지');
+        }
+        const props = cellProps(doc, t, grown.index);
+        const changed = Object.keys(x.props).some((k) => JSON.stringify(props[k]) !== JSON.stringify(x.props[k]));
+        const texts = cellTexts(doc, t, grown.index);
+        const shapes = cellShapes(doc, t, grown.index);
         if (changed || texts.join('\n') !== x.texts.join('\n') || texts.length !== x.texts.length || JSON.stringify(shapes) !== JSON.stringify(x.shapes)) {
           throw new RowError('위아래로 합쳐진 칸을 새 행까지 늘리면 그 칸의 글이나 모양이 바뀌어서 행을 넣지 않았어요. 문서에서 직접 넣어 주세요.', 'unsupported');
         }
       }
-      // 기준 행에서 가로로 합친 칸은 새 행에서도 합친다.
-      for (const s of sources) if (s.colSpan > 1) must(doc.mergeTableCells(t.sec, t.host, t.control, n, s.col, n, s.col + s.colSpan - 1), '칸을 합치지');
-
-      const now = readCells(doc, t);
-      if (layoutKey(now) !== expected) throw new RowError('넣은 행의 칸 나눔이 기준 행과 달라서 넣지 않았어요. 문서에서 직접 넣어 주세요.', 'unsupported');
       const fresh = startingAt(now, n);
       for (const c of fresh) {
         const src = sources.find((s) => s.col === c.col);
@@ -491,13 +498,30 @@ export function undoTableRow(host: FillHost, undo: FillUndo): UndoResult {
     return stale(MOVED);
   }
 
+  // 지울 행을 지나가는 세로 병합 칸의 지금 속성(지운 뒤 높이를 되돌리고 견준다)
+  let spans: Array<{ cell: Cell; props: Props }>;
+  try {
+    spans = crossing(cells, n).map((cell) => ({ cell, props: cellProps(doc, t, cell.index) }));
+  } catch {
+    return stale(MOVED);
+  }
   const expected = layoutKey(expectedAfterDelete(cells, n));
   const sorted = [...undo.paragraphs].sort((a, b) => a - b);
   const oldCount = slots.length;
   return inBatch(doc, (snapshot): UndoResult => {
     try {
       must(doc.deleteTableRow(t.sec, t.host, t.control, n), '행을 지우지');
-      if (layoutKey(readCells(doc, t)) !== expected) throw new RowError('지운 뒤 표의 칸 구성이 넣기 전과 달라요.');
+      const now = readCells(doc, t);
+      if (layoutKey(now) !== expected) throw new RowError('지운 뒤 표의 칸 구성이 넣기 전과 달라요.');
+      for (const x of spans) {
+        const shrunk = now.find((y) => y.row === x.cell.row && y.col === x.cell.col);
+        if (!shrunk) throw new RowError('지운 뒤 합쳐진 칸을 찾지 못했어요.');
+        if (cellProps(doc, t, shrunk.index).height !== x.props.height) {
+          must(doc.setCellProperties(t.sec, t.host, t.control, shrunk.index, JSON.stringify({ height: x.props.height })), '칸 높이를 되돌리지');
+        }
+        const props = cellProps(doc, t, shrunk.index);
+        if (Object.keys(x.props).some((k) => JSON.stringify(props[k]) !== JSON.stringify(x.props[k]))) throw new RowError('지운 뒤 합쳐진 칸의 속성이 넣기 전과 달라요.');
+      }
       host.reset();
       if (host.slots().length !== oldCount - sorted.length) throw new RowError('지운 뒤 문단 수가 맞지 않아요.');
       return { ok: true, shifts: removedShifts(sorted) };
